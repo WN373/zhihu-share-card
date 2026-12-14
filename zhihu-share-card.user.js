@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.1.0
+// @version      1.1.1
 // @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、一键复制到剪贴板与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -926,6 +926,8 @@
           method: 'GET',
           url,
           responseType: 'blob',
+          timeout: 15000,
+          onabort: () => resolve(url),
           headers: { Referer: 'https://www.zhihu.com/' },
           onload(res) {
             if (res.status >= 200 && res.status < 300 && res.response) {
@@ -967,37 +969,70 @@
     });
   }
 
-  function resolveZhihuImgUrl(imgEl) {
+  function imageUrls(img) {
     const candidates = [
-      imgEl.getAttribute('data-original'),
-      imgEl.getAttribute('data-actualsrc'),
-      imgEl.getAttribute('data-default-watermark-src'),
-      imgEl.currentSrc,
-      imgEl.getAttribute('src'),
+      img.dataset.original,
+      img.dataset.actualsrc,
+      img.dataset.src,
+      img.dataset.lazySrc,
+      img.currentSrc,
+      img.dataset.defaultWatermarkSrc,
+      img.getAttribute('src'),
     ];
-    for (const c of candidates) {
-      if (c && !c.startsWith('data:image/svg+xml')) {
-        if (c.startsWith('//')) return `https:${c}`;
-        return c;
+    for (const source of [img, ...(img.closest('picture')?.querySelectorAll('source') || [])]) {
+      const set = source.dataset.srcset || source.getAttribute('srcset');
+      if (set && !set.includes('data:')) {
+        candidates.push(...set.split(',').map((item) => item.trim().split(/\s+/)[0]));
       }
     }
-    return imgEl.getAttribute('src') || '';
+    const urls = new Set();
+    for (const value of candidates) {
+      if (!value) continue;
+      try {
+        const url = new URL(value.startsWith('//') ? 'https:' + value : value, document.baseURI);
+        if (['https:', 'http:', 'blob:'].includes(url.protocol)) urls.add(url.href);
+      } catch {
+        // Skip malformed lazy-load attributes.
+      }
+    }
+    // Keep embedded images, but prefer a real source over a lazy-load placeholder.
+    return urls.size ? [...urls] : [...new Set(candidates.filter((v) => v?.startsWith('data:image/')))];
   }
 
-  async function inlineAllImages(container) {
-    const imgs = Array.from(container.querySelectorAll('img'));
-    await Promise.all(
-      imgs.map(async (img) => {
-        const realUrl = resolveZhihuImgUrl(img);
-        if (!realUrl) return;
-        img.removeAttribute('srcset');
-        img.removeAttribute('loading');
-        img.removeAttribute('data-original');
-        img.removeAttribute('data-actualsrc');
-        const dataUrl = await fetchAsDataUrl(realUrl);
-        img.src = dataUrl;
-      })
-    );
+  const imageTasks = new WeakMap();
+
+  async function inlineImage(img) {
+    const urls = img.dataset.zscUrls ? JSON.parse(img.dataset.zscUrls) : [img.src];
+    img.removeAttribute('data-zsc-urls');
+    for (const url of urls) {
+      try {
+        const src = await fetchAsDataUrl(url);
+        if (src === url && /^https?:/.test(url)) continue;
+        img.src = src;
+        await img.decode();
+        return;
+      } catch {
+        imageDataUrlCache.delete(url);
+      }
+    }
+    // The browser may still have access when the userscript request was denied.
+    for (const url of urls) {
+      img.src = url;
+      try {
+        await img.decode();
+        return;
+      } catch {
+        // Try the next source.
+      }
+    }
+  }
+
+  function inlineAllImages(container) {
+    return Promise.all(Array.from(container.querySelectorAll('img'), (img) => {
+      // Live preview and immediate export can overlap.
+      if (!imageTasks.has(img)) imageTasks.set(img, inlineImage(img));
+      return imageTasks.get(img);
+    }));
   }
 
   // ---------------------------------------------------------------------------
@@ -1022,13 +1057,28 @@
     return el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
   }
 
-  function sanitizeBodyClone(sourceEl) {
-    const clone = sourceEl.cloneNode(true);
+  function sanitizeBodyClone(sourceEl, range = null) {
+    const clone = range ? range.cloneContents() : sourceEl.cloneNode(true);
+    // currentSrc belongs to the live image and is lost when cloning.
+    const originals = Array.from(sourceEl.querySelectorAll('img')).filter(
+      (img) => !range || range.intersectsNode(img)
+    );
+    clone.querySelectorAll('img').forEach((img, i) => {
+      const urls = imageUrls(originals[i] || img);
+      if (!urls.length) return;
+      // Discard site lazy-loading styles and attributes that can hide or replace the image.
+      const clean = document.createElement('img');
+      clean.alt = img.alt;
+      if (img.matches('.ee_img, [data-formula]')) clean.className = 'ee_img';
+      clean.dataset.zscUrls = JSON.stringify(urls);
+      img.replaceWith(clean);
+    });
     // Remove Zhihu UI clutter inside content
     const junkSelectors = [
       'script',
       'style',
       'noscript',
+      'picture source',
       '.RichContent-collapsedText',
       '.ContentItem-more',
       '.LinkCard-backdrop',
@@ -1040,18 +1090,21 @@
       clone.querySelectorAll(sel).forEach((n) => n.remove());
     });
 
-    // Replace lazy placeholder images with real URLs immediately
-    clone.querySelectorAll('img').forEach((img) => {
-      const realUrl = resolveZhihuImgUrl(img);
-      if (realUrl) img.setAttribute('src', realUrl);
-      img.removeAttribute('width');
-      img.removeAttribute('height');
-    });
-
     return clone;
   }
 
-  function extractZhihuData(rootEl, selectedText = '') {
+  function extractExcerpt(bodyEl) {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    if (!bodyEl.contains(range.commonAncestorContainer)) return null;
+    const fragment = sanitizeBodyClone(bodyEl, range);
+    if (fragment.querySelector('img')) return fragment;
+    const text = selection.toString().trim();
+    return text ? document.createTextNode(text) : null;
+  }
+
+  function extractZhihuData(rootEl) {
     const isArticlePage =
       location.hostname === 'zhuanlan.zhihu.com' ||
       rootEl.classList.contains('Post-Main') ||
@@ -1092,7 +1145,7 @@
     const avatarImg =
       authorEl?.querySelector('img.AuthorInfo-avatar') ||
       authorEl?.querySelector('img.Avatar');
-    const authorAvatar = avatarImg ? resolveZhihuImgUrl(avatarImg) : '';
+    const authorAvatar = avatarImg ? imageUrls(avatarImg)[0] || '' : '';
 
     // 3. Body DOM
     const bodyEl =
@@ -1147,7 +1200,7 @@
       votes,
       timeText,
       url,
-      selectedText: selectedText.trim(),
+      excerpt: bodyEl ? extractExcerpt(bodyEl) : null,
     };
   }
 
@@ -1223,7 +1276,7 @@
     const body = document.createElement('div');
     body.className = 'zsc-body';
 
-    if (mode === 'excerpt' && data.selectedText) {
+    if (mode === 'excerpt' && data.excerpt) {
       const quoteWrap = document.createElement('div');
       quoteWrap.className = 'zsc-quote-wrap';
 
@@ -1234,7 +1287,10 @@
 
       const text = document.createElement('div');
       text.className = 'zsc-quote-text';
-      text.textContent = data.selectedText;
+      if (data.excerpt.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+        text.style.whiteSpace = 'normal';
+      }
+      text.appendChild(data.excerpt.cloneNode(true));
       quoteWrap.appendChild(text);
 
       body.appendChild(quoteWrap);
@@ -1334,7 +1390,7 @@
     document.querySelector('.zsc-modal-backdrop')?.remove();
 
     const prefs = loadPrefs();
-    let mode = data.selectedText ? 'excerpt' : 'full';
+    let mode = data.excerpt ? 'excerpt' : 'full';
     let viewTab = 'live'; // live | image
     let currentCardEl = null;
     let cachedBlob = null;
@@ -1378,7 +1434,7 @@
           <div class="zsc-seg-group">
             <button type="button" class="zsc-seg-btn" data-mode="full">完整内容</button>
             <button type="button" class="zsc-seg-btn" data-mode="excerpt" ${
-              data.selectedText ? '' : 'disabled title="在正文划词选中后再点击即可启用"'
+              data.excerpt ? '' : 'disabled title="在正文划词选中后再点击即可启用"'
             }>选中金句</button>
           </div>
         </div>
@@ -1803,17 +1859,7 @@
         e.preventDefault();
         e.stopPropagation();
 
-        // If user currently selected text inside this answer, capture it for excerpt mode
-        let selectedText = '';
-        const sel = window.getSelection();
-        if (sel && !sel.isCollapsed) {
-          const anchorNode = sel.anchorNode;
-          if (anchorNode && root.contains(anchorNode)) {
-            selectedText = sel.toString().trim();
-          }
-        }
-
-        const data = extractZhihuData(root, selectedText);
+        const data = extractZhihuData(root);
         openShareStudio(data);
       });
 
