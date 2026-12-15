@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.2.1
+// @version      1.3.0
 // @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、纯文本与图片复制与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -1096,7 +1096,7 @@
     return clone;
   }
 
-  function buildPlainText(data, complete) {
+  function readBodyText(data) {
     // Read the full body independently of the selected quote and card settings.
     const body = data.bodyClone?.cloneNode(true);
     if (!body) return '';
@@ -1108,18 +1108,21 @@
     host.appendChild(body);
     document.body.appendChild(host);
     try {
-      const text = host.innerText.replace(/\n{3,}/g, '\n\n').trim();
-      if (!text) return '';
-      const parts = [data.title];
-      if (complete) parts.push([data.authorName, data.authorBio].filter(Boolean).join(' · '));
-      parts.push(text);
-      if (complete) {
-        parts.push([data.votes, data.timeText].filter(Boolean).join(' · '), data.url);
-      }
-      return parts.filter(Boolean).join('\n\n');
+      return host.innerText.replace(/\n{3,}/g, '\n\n').trim();
     } finally {
       host.remove();
     }
+  }
+
+  function buildPlainText(data, fields) {
+    const selected = (key) => fields.includes(key) ? data[key] : '';
+    return [
+      selected('title'),
+      [selected('authorName'), selected('authorBio')].filter(Boolean).join(' · '),
+      fields.includes('body') ? readBodyText(data) : '',
+      [selected('votes'), selected('timeText')].filter(Boolean).join(' · '),
+      selected('url'),
+    ].filter(Boolean).join('\n\n');
   }
 
   async function copyPlainText(text) {
@@ -1469,6 +1472,13 @@
     const stage = document.createElement('div');
     stage.className = 'zsc-stage';
 
+    const titleLabel = data.kind === '知乎专栏' ? '标题' : '问题';
+    const textFields = {
+      title: titleLabel, body: '全文', authorName: '作者', authorBio: '作者简介',
+      votes: '赞同数', timeText: '时间', url: '原文链接',
+    };
+    if (!Array.isArray(prefs.textFields)) prefs.textFields = Object.keys(textFields);
+
     const sidebar = document.createElement('div');
     sidebar.className = 'zsc-sidebar';
     sidebar.innerHTML = `
@@ -1485,6 +1495,19 @@
             <span>包含正文图片</span>
             <input type="checkbox" data-pref="showBodyImages">
           </label>
+        </div>
+
+        <div role="group" aria-label="自定义复制">
+          <label class="zsc-toggle-row">
+            <strong>自定义复制</strong>
+            <span>全选 <input type="checkbox" data-select-all></span>
+          </label>
+          <div class="zsc-seg-group" style="margin-top:10px;gap:10px 18px">
+            ${Object.entries(textFields).map(([key, label]) => `
+              <label class="zsc-toggle-row">
+                ${label}<input type="checkbox" data-field="${key}">
+              </label>`).join('')}
+          </div>
         </div>
 
         <div>
@@ -1549,12 +1572,9 @@
           <div class="zsc-section-label">只复制文本</div>
           <div class="zsc-seg-group" style="grid-template-columns:1fr">
             <button type="button" class="zsc-btn-secondary" data-text="body">
-              ${data.kind === '知乎专栏' ? '标题' : '问题'} + 全文
+              直接复制${titleLabel} + 全文
             </button>
-            <button type="button" class="zsc-btn-secondary" data-text="all"
-              title="含标题、作者、简介、全文、赞同数、时间与原文链接">
-              ${data.kind === '知乎专栏' ? '标题' : '问题'} + 全文 + 基本信息
-            </button>
+            <button type="button" class="zsc-btn-secondary" data-text="custom">按勾选复制</button>
           </div>
         </div>
         <button type="button" class="zsc-btn-primary" data-action="copy">
@@ -1782,14 +1802,42 @@
       });
     });
 
+    const fields = Array.from(sidebar.querySelectorAll('[data-field]'));
+    const selectAll = sidebar.querySelector('[data-select-all]');
+    function syncTextSelection() {
+      const count = fields.filter((field) => field.checked).length;
+      selectAll.checked = count === fields.length;
+      selectAll.indeterminate = count > 0 && count < fields.length;
+    }
+    function saveTextSelection() {
+      prefs.textFields = fields.filter((field) => field.checked).map((field) => field.dataset.field);
+      syncTextSelection();
+      savePrefs(prefs);
+      setStatus('');
+    }
+    fields.forEach((field) => {
+      field.checked = prefs.textFields.includes(field.dataset.field);
+      field.addEventListener('change', saveTextSelection);
+    });
+    selectAll.addEventListener('change', () => {
+      fields.forEach((field) => { field.checked = selectAll.checked; });
+      saveTextSelection();
+    });
+    syncTextSelection();
+
     sidebar.querySelectorAll('[data-text]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (isBusy) return;
         isBusy = true;
         try {
-          const text = buildPlainText(data, btn.dataset.text === 'all');
+          const keys = btn.dataset.text === 'body' ? ['title', 'body'] : prefs.textFields;
+          if (!keys.length) {
+            setStatus('请至少勾选一项。', 'error');
+            return;
+          }
+          const text = buildPlainText(data, keys);
           if (!text) {
-            setStatus('没有可复制的正文，请展开全文后重试。', 'error');
+            setStatus('所选内容为空，请检查勾选项或展开全文。', 'error');
             return;
           }
           await copyPlainText(text);
