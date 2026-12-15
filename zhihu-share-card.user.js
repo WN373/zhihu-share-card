@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.2.0
+// @version      1.2.1
 // @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、纯文本与图片复制与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -31,6 +31,7 @@
     theme: 'system', // system | light | warm | dark | blue
     width: 600, // 480 | 600 | 720
     showTitle: true,
+    showBodyImages: true,
     showAuthor: true,
     showMeta: true,
     showQr: true,
@@ -1338,6 +1339,12 @@
       empty.textContent = '未提取到正文内容，请展开完整回答后再试。';
       body.appendChild(empty);
     }
+    if (!prefs.showBodyImages) {
+      body.querySelectorAll('img, picture, svg').forEach((el) => el.remove());
+      body.querySelectorAll('figure, p').forEach((el) => {
+        if (!el.textContent.trim() && !el.children.length) el.remove();
+      });
+    }
     card.appendChild(body);
 
     // Meta row (votes & time)
@@ -1474,6 +1481,10 @@
               data.excerpt ? '' : 'disabled title="在正文划词选中后再点击即可启用"'
             }>选中金句</button>
           </div>
+          <label class="zsc-toggle-row" style="margin-top:12px">
+            <span>包含正文图片</span>
+            <input type="checkbox" data-pref="showBodyImages">
+          </label>
         </div>
 
         <div>
@@ -1536,12 +1547,14 @@
       <div class="zsc-sidebar-footer">
         <div role="group" aria-label="只复制文本">
           <div class="zsc-section-label">只复制文本</div>
-          <div class="zsc-seg-group">
+          <div class="zsc-seg-group" style="grid-template-columns:1fr">
             <button type="button" class="zsc-btn-secondary" data-text="body">
               ${data.kind === '知乎专栏' ? '标题' : '问题'} + 全文
             </button>
             <button type="button" class="zsc-btn-secondary" data-text="all"
-              title="含标题、作者、简介、全文、赞同数、时间与原文链接">全部（不含图）</button>
+              title="含标题、作者、简介、全文、赞同数、时间与原文链接">
+              ${data.kind === '知乎专栏' ? '标题' : '问题'} + 全文 + 基本信息
+            </button>
           </div>
         </div>
         <button type="button" class="zsc-btn-primary" data-action="copy">
@@ -1624,17 +1637,21 @@
         document.body.appendChild(tempWrap);
       }
       try {
-        cachedBlob = await renderElementToBlob(currentCardEl, prefs.scale || 2);
-        return cachedBlob;
+        const card = currentCardEl;
+        const blob = await renderElementToBlob(card, prefs.scale || 2);
+        if (card === currentCardEl) cachedBlob = blob;
+        return blob;
       } finally {
         if (tempWrap) tempWrap.remove();
       }
     }
 
     async function showRenderedImageView() {
+      const card = currentCardEl;
       stage.innerHTML = '<div class="zsc-stage-hint">正在渲染高清 PNG，请稍候…</div>';
       try {
         const blob = await getOrRenderBlob();
+        if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
         if (!cachedObjectUrl) {
           cachedObjectUrl = URL.createObjectURL(blob);
         }
@@ -1655,6 +1672,7 @@
         wrap.appendChild(img);
         stage.appendChild(wrap);
       } catch (err) {
+        if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
         setStatus(err.message || '渲染失败', 'error');
         viewTab = 'live';
         syncControlsUI();
