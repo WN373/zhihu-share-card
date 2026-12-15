@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.1.1
-// @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、一键复制到剪贴板与高清 PNG 下载。
+// @version      1.2.0
+// @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、纯文本与图片复制与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
 // @supportURL   https://github.com/WN373/zhihu-share-card/issues
@@ -12,6 +12,8 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
+// @grant        GM_registerMenuCommand
+// @grant        GM_setClipboard
 // @connect      zhimg.com
 // @connect      zhihu.com
 // @require      https://cdn.jsdelivr.net/npm/modern-screenshot@4.6.0/dist/index.js
@@ -1093,6 +1095,41 @@
     return clone;
   }
 
+  function buildPlainText(data, complete) {
+    // Read the full body independently of the selected quote and card settings.
+    const body = data.bodyClone?.cloneNode(true);
+    if (!body) return '';
+    body.querySelectorAll('img, svg, video, audio, iframe, canvas, [hidden], [aria-hidden="true"]')
+      .forEach((el) => el.remove());
+    // innerText only preserves rendered line breaks on a connected element.
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-100000px;top:0;opacity:0;pointer-events:none';
+    host.appendChild(body);
+    document.body.appendChild(host);
+    try {
+      const text = host.innerText.replace(/\n{3,}/g, '\n\n').trim();
+      if (!text) return '';
+      const parts = [data.title];
+      if (complete) parts.push([data.authorName, data.authorBio].filter(Boolean).join(' · '));
+      parts.push(text);
+      if (complete) {
+        parts.push([data.votes, data.timeText].filter(Boolean).join(' · '), data.url);
+      }
+      return parts.filter(Boolean).join('\n\n');
+    } finally {
+      host.remove();
+    }
+  }
+
+  async function copyPlainText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      if (typeof GM_setClipboard !== 'function') throw err;
+      await GM_setClipboard(text, 'text');
+    }
+  }
+
   function extractExcerpt(bodyEl) {
     const selection = window.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return null;
@@ -1497,6 +1534,16 @@
       </div>
 
       <div class="zsc-sidebar-footer">
+        <div role="group" aria-label="只复制文本">
+          <div class="zsc-section-label">只复制文本</div>
+          <div class="zsc-seg-group">
+            <button type="button" class="zsc-btn-secondary" data-text="body">
+              ${data.kind === '知乎专栏' ? '标题' : '问题'} + 全文
+            </button>
+            <button type="button" class="zsc-btn-secondary" data-text="all"
+              title="含标题、作者、简介、全文、赞同数、时间与原文链接">全部（不含图）</button>
+          </div>
+        </div>
         <button type="button" class="zsc-btn-primary" data-action="copy">
           一键复制图片到剪贴板
         </button>
@@ -1717,6 +1764,26 @@
       });
     });
 
+    sidebar.querySelectorAll('[data-text]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (isBusy) return;
+        isBusy = true;
+        try {
+          const text = buildPlainText(data, btn.dataset.text === 'all');
+          if (!text) {
+            setStatus('没有可复制的正文，请展开全文后重试。', 'error');
+            return;
+          }
+          await copyPlainText(text);
+          setStatus(`已复制纯文本 · ${btn.textContent.trim()}`, 'success');
+        } catch {
+          setStatus('复制失败，请检查剪贴板权限。', 'error');
+        } finally {
+          isBusy = false;
+        }
+      });
+    });
+
     // Copy PNG to clipboard (Safari & Chrome compatible)
     copyBtn.addEventListener('click', async () => {
       if (isBusy) return;
@@ -1818,11 +1885,91 @@
     return el || null;
   }
 
+  const placementKey = 'zsc_native_share';
+  let useShareMenu = typeof GM_getValue === 'function' && GM_getValue(placementKey, false);
+  let activeShare = null;
+  const fallbackBars = new WeakSet();
+
+  function findShareButton(bar) {
+    return Array.from(bar.querySelectorAll('button, [role="button"]')).find((btn) =>
+      cleanText(btn) === '分享' || btn.getAttribute('aria-label') === '分享' || btn.title === '分享'
+    );
+  }
+
+  function attachShareEntry() {
+    if (!activeShare || !activeShare.trigger.isConnected) return;
+    const { trigger, bar, data } = activeShare;
+    const id = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns');
+    const panel = (id && document.getElementById(id)) ||
+      trigger.closest('.Popover')?.querySelector('.Popover-content') ||
+      Array.from(document.querySelectorAll('.ShareMenu, .Popover-content, [role="menu"]'))
+        .find((el) => el.getClientRects().length && /复制链接|微信好友|分享到微信|新浪微博/.test(cleanText(el)));
+    if (!panel || !panel.getClientRects().length) return;
+    const menu = panel.querySelector('.ShareMenu, .Menu, [role="menu"]') || panel;
+    if (menu.querySelector('.zsc-share-entry')) return;
+    const entry = document.createElement('button');
+    entry.type = 'button';
+    entry.className = 'Button Menu-item zsc-share-entry';
+    entry.textContent = '生成分享图 / 复制文本';
+    entry.style.cssText = 'display:block;width:100%;padding:10px 14px;white-space:nowrap;color:#1772f6;cursor:pointer';
+    entry.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      trigger.click();
+      openShareStudio(data);
+    });
+    activeShare = null;
+    menu.appendChild(entry);
+    fallbackBars.delete(bar);
+    bar.querySelector('.zsc-action-btn')?.remove();
+  }
+
+  // Zhihu may mount the popover outside the answer. Remember the originating
+  // answer and selection before the native button moves focus.
+  function trackShare(event) {
+    if (!useShareMenu || event.target.closest('.zsc-share-entry')) return;
+    activeShare = null;
+    const bar = event.target.closest('.ContentItem-actions');
+    const trigger = bar && findShareButton(bar);
+    if (!trigger?.contains(event.target)) return;
+    document.querySelectorAll('.zsc-share-entry').forEach((el) => el.remove());
+    const current = { trigger, bar, data: extractZhihuData(findContentRoot(bar)) };
+    activeShare = current;
+    requestAnimationFrame(attachShareEntry);
+    setTimeout(() => {
+      if (activeShare !== current) return;
+      activeShare = null;
+      if (!bar.isConnected) return;
+      fallbackBars.add(bar);
+      injectButtons();
+    }, 1000);
+  }
+
+  document.addEventListener('pointerdown', trackShare, true);
+  document.addEventListener('click', (event) => {
+    // Keyboard activation has no preceding pointerdown.
+    if (event.isTrusted && event.detail === 0) trackShare(event);
+  }, true);
+
+  if (typeof GM_registerMenuCommand === 'function') {
+    GM_registerMenuCommand('切换入口位置（知乎分享菜单 / 独立按钮）', () => {
+      useShareMenu = !useShareMenu;
+      GM_setValue(placementKey, useShareMenu);
+      activeShare = null;
+      document.querySelectorAll('.zsc-share-entry').forEach((el) => el.remove());
+      injectButtons();
+    });
+  }
+
   function injectButtons() {
     const actionBars = document.querySelectorAll('.ContentItem-actions');
     actionBars.forEach((bar) => {
       const rightAnchor = findRightAnchor(bar);
       const existingBtn = bar.querySelector('.zsc-action-btn');
+      if (useShareMenu && !fallbackBars.has(bar) && findShareButton(bar)) {
+        existingBtn?.remove();
+        return;
+      }
       if (existingBtn) {
         // Keep the collapse ("收起") button at its default bottom-right position
         if (
@@ -1847,7 +1994,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'zsc-action-btn';
-      btn.title = '将该回答/文章渲染为分享图片（划词选中文字后点击可生成金句）';
+      btn.title = '复制纯文本或生成分享图片（划词选中文字后点击可生成金句）';
       btn.innerHTML = `${CARD_ICON_SVG}<span>生成分享图</span>`;
 
       btn.addEventListener('mousedown', (e) => {
@@ -1878,6 +2025,7 @@
 
   let observerTimer = null;
   const observer = new MutationObserver(() => {
+    if (activeShare) attachShareEntry();
     if (observerTimer) return;
     observerTimer = setTimeout(() => {
       observerTimer = null;
