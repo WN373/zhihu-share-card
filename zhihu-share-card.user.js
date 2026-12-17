@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.3.0
-// @description  一键将知乎回答、专栏文章或划词金句渲染为精致分享卡片，支持多主题、自定义开关、原文二维码、纯文本与图片复制与高清 PNG 下载。
+// @version      1.4.0
+// @description  将知乎回答、专栏文章和小红书笔记制成带图分享卡片，支持划词摘录、原文二维码、纯文本复制、图片分享与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
 // @supportURL   https://github.com/WN373/zhihu-share-card/issues
 // @match        https://www.zhihu.com/*
 // @match        https://zhuanlan.zhihu.com/*
+// @match        https://www.xiaohongshu.com/*
+// @match        https://xiaohongshu.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -16,6 +18,8 @@
 // @grant        GM_setClipboard
 // @connect      zhimg.com
 // @connect      zhihu.com
+// @connect      xhscdn.com
+// @connect      xiaohongshu.com
 // @require      https://cdn.jsdelivr.net/npm/modern-screenshot@4.6.0/dist/index.js
 // @require      https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js
 // @run-at       document-idle
@@ -25,13 +29,15 @@
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 'zsc_preferences_v1';
+  const isXhs = /^(www\.)?xiaohongshu\.com$/.test(location.hostname);
+  const STORAGE_KEY = isXhs ? 'zsc_xhs_preferences_v1' : 'zsc_preferences_v1';
   const VALID_THEMES = new Set(['system', 'light', 'warm', 'dark', 'blue']);
   const DEFAULT_PREFS = {
     theme: 'system', // system | light | warm | dark | blue
     width: 600, // 480 | 600 | 720
     showTitle: true,
     showBodyImages: true,
+    currentPhotoOnly: false,
     showAuthor: true,
     showMeta: true,
     showQr: true,
@@ -127,6 +133,27 @@
       width: 15px;
       height: 15px;
       flex-shrink: 0;
+    }
+
+    .zsc-action-btn.zsc-xhs-action {
+      margin: 0;
+      color: var(--color-primary-label, #555);
+      align-self: center;
+      justify-content: center;
+      border-radius: 16px;
+    }
+    .zsc-xhs-action svg { width: 21px; height: 21px; }
+    .zsc-xhs-action:hover, .zsc-xhs-action:focus-visible {
+      background: rgba(255, 36, 66, .08);
+      color: #e82140;
+    }
+    .zsc-action-btn.zsc-xhs-menu {
+      width: calc(100% - 24px);
+      margin: 6px 12px;
+      color: #e82140;
+      background: #fff0f2;
+      justify-content: center;
+      border-radius: 16px;
     }
 
     /* Modal Backdrop */
@@ -598,6 +625,26 @@
       border-radius: 999px;
       background: currentColor;
     }
+    .zsc-xhs .zsc-brand-badge { color: #e61e40; }
+    .zsc-xhs.zsc-theme-dark .zsc-brand-badge { color: #ff8395; }
+    .zsc-xhs-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .zsc-xhs-gallery {
+      display: grid;
+      align-items: center;
+      gap: 8px;
+    }
+    .zsc-body .zsc-xhs-gallery img {
+      margin: 0;
+      width: 100%;
+      min-width: 0;
+      object-fit: contain;
+    }
+    .zsc-xhs-gallery + .zsc-xhs-text { margin-top: 16px; }
+    .zsc-xhs .zsc-qr-box, .zsc-xhs .zsc-qr-box img {
+      width: 96px;
+      height: 96px;
+    }
+    .zsc-xhs .zsc-qr-box { box-sizing: content-box; }
 
     .zsc-card-title {
       font-size: 20px;
@@ -811,9 +858,11 @@
       .zsc-sidebar {
         width: 100%;
         height: 46%;
+        overflow-y: auto;
         border-left: none;
         border-top: 1px solid #e5e7eb;
       }
+      .zsc-sidebar-scroll { flex: none; }
     }
 
     @media (prefers-color-scheme: dark) {
@@ -931,7 +980,8 @@
           responseType: 'blob',
           timeout: 15000,
           onabort: () => resolve(url),
-          headers: { Referer: 'https://www.zhihu.com/' },
+          headers: { Referer: isXhs ? 'https://www.xiaohongshu.com/' : 'https://www.zhihu.com/' },
+          anonymous: isXhs,
           onload(res) {
             if (res.status >= 200 && res.status < 300 && res.response) {
               const reader = new FileReader();
@@ -1017,6 +1067,11 @@
       } catch {
         imageDataUrlCache.delete(url);
       }
+    }
+    // A cross-origin URL can appear in the live view but disappear during PNG
+    // capture. For note photos, require a decoded inline image before exporting.
+    if (isXhs && img.closest('.zsc-xhs-gallery')) {
+      throw new Error('笔记配图加载失败，请检查图片权限，或关闭「包含笔记配图」。');
     }
     // The browser may still have access when the userscript request was denied.
     for (const url of urls) {
@@ -1245,6 +1300,128 @@
     };
   }
 
+  // Xiaohongshu note detail, including the overlay opened from a feed.
+  function xhsMediaUrl(value) {
+    if (!value) return '';
+    if (/^data:image\//i.test(value) || value.startsWith('blob:')) return value;
+    try {
+      const url = new URL(value, document.baseURI);
+      if (!/^https?:$/.test(url.protocol) || !/(^|\.)(xhscdn|xiaohongshu)\.com$/.test(url.hostname)) return '';
+      url.protocol = 'https:';
+      return url.href;
+    } catch {
+      return '';
+    }
+  }
+
+  function xhsPhotos(root) {
+    const media = root.querySelector('.media-container, .note-slider') || root;
+    const slides = Array.from(media.querySelectorAll('.swiper-slide'))
+      .filter((slide) => !slide.closest('.comments-container, .comments, .note-item'));
+    const photos = [];
+    let current = 0;
+    const seen = new Map();
+    function addPhoto(candidates, active) {
+      const urls = [...new Set(candidates.map(xhsMediaUrl).filter(Boolean))];
+      if (!urls.length) return;
+      if (!seen.has(urls[0])) {
+        seen.set(urls[0], photos.length);
+        photos.push(urls);
+      }
+      if (active) current = seen.get(urls[0]);
+    }
+
+    function backgroundUrl(el) {
+      return el?.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/)?.[1];
+    }
+    if (slides.length) {
+      // Swiper can wrap the carousel with copies of its first and last slide.
+      const active = slides.find((slide) => slide.classList.contains('swiper-slide-active'));
+      const activeIndex = active?.dataset.swiperSlideIndex;
+      for (const slide of slides) {
+        if (slide.classList.contains('swiper-slide-duplicate')) continue;
+        const img = slide.querySelector('img.note-slider-img') || slide.querySelector('img');
+        const bg = slide.querySelector('[style*="background-image"]') || slide;
+        addPhoto([...(img ? imageUrls(img) : []), backgroundUrl(bg), slide.querySelector('video')?.poster],
+          slide === active || (activeIndex != null && slide.dataset.swiperSlideIndex === activeIndex));
+      }
+    } else {
+      const video = media.querySelector('video');
+      if (video) {
+        const cover = media.querySelector('.xgplayer-poster, .player-poster, .video-cover');
+        const img = cover?.matches('img') ? cover : cover?.querySelector('img');
+        addPhoto([video.poster, backgroundUrl(cover), ...(img ? imageUrls(img) : [])]);
+      } else {
+        media.querySelectorAll('.note-slider-img, .media-container img, .note-slider img')
+          .forEach((img) => addPhoto([...imageUrls(img), backgroundUrl(img)]));
+      }
+    }
+    return { photos, current };
+  }
+
+  function xhsNoteUrl(root) {
+    const path = location.pathname;
+    const match = path.match(/^\/(?:explore|discovery\/item|search_result|user\/profile\/[^/]+)\/([\w-]+)\/?$/);
+    const id = root.dataset.noteId || match?.[1];
+    if (!id || !/^[\w-]+$/.test(id)) return '';
+    const url = new URL('/explore/' + id, 'https://www.xiaohongshu.com');
+    // Preserve the note access parameters, without forwarding unrelated tracking fields.
+    if (match?.[1] === id) {
+      const params = new URLSearchParams(location.search);
+      for (const key of ['xsec_token', 'xsec_source']) {
+        if (params.get(key)) url.searchParams.set(key, params.get(key));
+      }
+    }
+    return url.href;
+  }
+
+  function extractXhsData(root) {
+    const content = root.querySelector('.note-content') || root;
+    const desc = content.querySelector('#detail-desc, .desc, .note-text');
+    const author = root.querySelector('.author-wrapper .info, .author-container .info') ||
+      root.querySelector('.author-wrapper, .author-container');
+    const avatar = author?.querySelector('img');
+    const likes = cleanText(root.querySelector('.interact-container .like-wrapper .count, .interactions .like-wrapper .count'));
+    const bodyClone = document.createElement('div');
+    bodyClone.className = 'zsc-xhs-text';
+    if (desc) {
+      // Keep line breaks and emoji labels without bringing the site's controls or styles into the card.
+      const copy = desc.cloneNode(true);
+      copy.querySelectorAll('button, script, style, [hidden]').forEach((el) => el.remove());
+      copy.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+      copy.querySelectorAll('img').forEach((img) => img.replaceWith(img.alt || img.title || ''));
+      copy.querySelectorAll('div, p').forEach((block) => block.append('\n'));
+      bodyClone.textContent = copy.textContent.trim();
+    }
+    return {
+      kind: '小红书笔记',
+      title: cleanText(content.querySelector('#detail-title, .title')),
+      authorName: cleanText(author?.querySelector('.username') || author?.querySelector('.name')) || '小红书用户',
+      authorAvatar: avatar ? imageUrls(avatar).map(xhsMediaUrl).find(Boolean) : '',
+      bodyClone,
+      votes: /\d/.test(likes) ? '点赞 ' + likes : '',
+      timeText: cleanText(content.querySelector('.date, time') || root.querySelector('.bottom-container .date')),
+      url: xhsNoteUrl(root),
+      excerpt: desc ? extractExcerpt(desc) : null,
+      ...xhsPhotos(root),
+    };
+  }
+
+  function makeGallery(data, prefs) {
+    const gallery = document.createElement('div');
+    gallery.className = 'zsc-xhs-gallery';
+    const images = prefs.currentPhotoOnly ? [data.photos[data.current]] : data.photos;
+    const columns = images.length === 1 ? 1 : images.length > 6 ? 3 : 2;
+    gallery.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
+    for (const urls of images) {
+      const img = document.createElement('img');
+      img.dataset.zscUrls = JSON.stringify(urls);
+      img.alt = '笔记配图';
+      gallery.appendChild(img);
+    }
+    return gallery;
+  }
+
   // ---------------------------------------------------------------------------
   // Card DOM Builder
   // ---------------------------------------------------------------------------
@@ -1255,6 +1432,7 @@
       prefs.showFrame ? 'has-frame' : 'no-frame'
     }`;
     outer.style.width = `${prefs.width}px`;
+    if (isXhs) outer.classList.add('zsc-xhs');
 
     const card = document.createElement('div');
     card.className = 'zsc-card';
@@ -1307,7 +1485,7 @@
       card.appendChild(authorRow);
     }
 
-    if (prefs.showTitle || prefs.showAuthor) {
+    if ((prefs.showTitle && data.title) || prefs.showAuthor) {
       const divider = document.createElement('hr');
       divider.className = 'zsc-divider';
       card.appendChild(divider);
@@ -1336,6 +1514,9 @@
 
       body.appendChild(quoteWrap);
     } else if (data.bodyClone) {
+      if (prefs.showBodyImages && data.photos?.length) {
+        body.appendChild(makeGallery(data, prefs));
+      }
       body.appendChild(data.bodyClone.cloneNode(true));
     } else {
       const empty = document.createElement('p');
@@ -1368,7 +1549,7 @@
     }
 
     // Footer + QR Code
-    if (prefs.showQr) {
+    if (prefs.showQr && data.url) {
       const footer = document.createElement('div');
       footer.className = 'zsc-footer';
 
@@ -1377,12 +1558,12 @@
 
       const brand = document.createElement('div');
       brand.className = 'zsc-footer-brand';
-      brand.textContent = '扫码阅读原文';
+      brand.textContent = isXhs ? '扫码查看小红书笔记' : '扫码阅读原文';
       left.appendChild(brand);
 
       const sub = document.createElement('div');
       sub.className = 'zsc-footer-sub';
-      sub.textContent = data.url;
+      sub.textContent = isXhs ? data.url.split('?')[0] : data.url;
       left.appendChild(sub);
 
       footer.appendChild(left);
@@ -1451,12 +1632,13 @@
     shell.className = 'zsc-modal-shell';
     shell.addEventListener('click', (e) => e.stopPropagation());
 
+    const studioTitle = isXhs ? '小红书分享卡片' : '知乎分享卡片';
     // Header
     const header = document.createElement('div');
     header.className = 'zsc-modal-header';
     header.innerHTML = `
       <div class="zsc-modal-title">
-        <span>知乎分享卡片</span>
+        <span>${studioTitle}</span>
       </div>
       <div class="zsc-view-tabs">
         <button type="button" class="zsc-view-tab active" data-tab="live">实时排版预览</button>
@@ -1472,11 +1654,12 @@
     const stage = document.createElement('div');
     stage.className = 'zsc-stage';
 
-    const titleLabel = data.kind === '知乎专栏' ? '标题' : '问题';
+    const titleLabel = data.kind === '知乎回答' ? '问题' : '标题';
     const textFields = {
       title: titleLabel, body: '全文', authorName: '作者', authorBio: '作者简介',
-      votes: '赞同数', timeText: '时间', url: '原文链接',
+      votes: isXhs ? '点赞数' : '赞同数', timeText: '时间', url: '原文链接',
     };
+    if (isXhs) delete textFields.authorBio;
     if (!Array.isArray(prefs.textFields)) prefs.textFields = Object.keys(textFields);
 
     const sidebar = document.createElement('div');
@@ -1492,9 +1675,14 @@
             }>选中金句</button>
           </div>
           <label class="zsc-toggle-row" style="margin-top:12px">
-            <span>包含正文图片</span>
+            <span>${isXhs ? '包含笔记配图（' + data.photos.length + '）' : '包含正文图片'}</span>
             <input type="checkbox" data-pref="showBodyImages">
           </label>
+          ${data.photos?.length > 1 ? `
+            <label class="zsc-toggle-row" style="margin-top:10px">
+              <span>只用当前图（第 ${data.current + 1} 张）</span>
+              <input type="checkbox" data-pref="currentPhotoOnly">
+            </label>` : ''}
         </div>
 
         <div role="group" aria-label="自定义复制">
@@ -1544,15 +1732,15 @@
           <div class="zsc-section-label">显示开关</div>
           <div class="zsc-toggle-list">
             <label class="zsc-toggle-row">
-              <span>显示问题/文章标题</span>
+              <span>${isXhs ? '显示笔记标题' : '显示问题/文章标题'}</span>
               <input type="checkbox" data-pref="showTitle">
             </label>
             <label class="zsc-toggle-row">
-              <span>显示作者头像与简介</span>
+              <span>${isXhs ? '显示作者与头像' : '显示作者头像与简介'}</span>
               <input type="checkbox" data-pref="showAuthor">
             </label>
             <label class="zsc-toggle-row">
-              <span>显示赞同数与时间</span>
+              <span>显示${textFields.votes}与时间</span>
               <input type="checkbox" data-pref="showMeta">
             </label>
             <label class="zsc-toggle-row">
@@ -1623,6 +1811,11 @@
       });
       sidebar.querySelectorAll('input[data-pref]').forEach((input) => {
         input.checked = Boolean(prefs[input.dataset.pref]);
+        if (isXhs && ['showBodyImages', 'currentPhotoOnly'].includes(input.dataset.pref)) {
+          input.disabled = mode === 'excerpt' || !data.photos.length ||
+            (input.dataset.pref === 'currentPhotoOnly' && !prefs.showBodyImages);
+        }
+        if (input.dataset.pref === 'showQr') input.disabled = !data.url;
       });
       header.querySelectorAll('.zsc-view-tab').forEach((tab) => {
         tab.classList.toggle('active', tab.dataset.tab === viewTab);
@@ -1639,7 +1832,10 @@
       stage.appendChild(hint);
       stage.appendChild(currentCardEl);
       // Pre-inline images in background so clicking Copy is near-instant
-      inlineAllImages(currentCardEl).catch(() => {});
+      const card = currentCardEl;
+      inlineAllImages(card).catch((err) => {
+        if (isXhs && card === currentCardEl) setStatus(err.message, 'error');
+      });
     }
 
     async function getOrRenderBlob() {
@@ -1686,7 +1882,7 @@
         const img = document.createElement('img');
         img.className = 'zsc-rendered-img';
         img.src = cachedObjectUrl;
-        img.alt = data.title || '知乎分享卡片';
+        img.alt = data.title || studioTitle;
 
         wrap.appendChild(hint);
         wrap.appendChild(img);
@@ -1716,9 +1912,12 @@
     backdrop.addEventListener('click', closeModal);
 
     function onKeyDown(e) {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') {
+        if (isXhs) e.stopPropagation();
+        closeModal();
+      }
     }
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, isXhs);
 
     function onSystemThemeChange() {
       if (prefs.theme === 'system') {
@@ -1734,7 +1933,8 @@
     }
 
     function closeModal() {
-      window.removeEventListener('keydown', onKeyDown);
+      if (isXhs) imageDataUrlCache.clear();
+      window.removeEventListener('keydown', onKeyDown, isXhs);
       if (systemDarkMedia) {
         if (typeof systemDarkMedia.removeEventListener === 'function') {
           systemDarkMedia.removeEventListener('change', onSystemThemeChange);
@@ -1882,6 +2082,47 @@
       }
     });
 
+    const fileName = [data.title || data.kind, data.authorName]
+      .filter(Boolean).map((part) => part.replace(/[\\/:*?"<>|]/g, '').slice(0, 32)).join('-') + '.png';
+
+    // Only offer the system share sheet when the browser can share image files.
+    if (isXhs && navigator.share && navigator.canShare?.({
+      files: [new File([''], fileName, { type: 'image/png' })],
+    })) {
+      const shareBtn = document.createElement('button');
+      shareBtn.type = 'button';
+      shareBtn.className = 'zsc-btn-secondary';
+      shareBtn.dataset.action = 'share';
+      shareBtn.textContent = '分享图片';
+      const row = document.createElement('div');
+      row.className = 'zsc-seg-group';
+      downloadBtn.before(row);
+      row.append(shareBtn, downloadBtn);
+      shareBtn.addEventListener('click', async () => {
+        if (isBusy) return;
+        isBusy = true;
+        shareBtn.disabled = true;
+        setStatus('正在准备分享图片…');
+        try {
+          const card = currentCardEl;
+          const blob = await getOrRenderBlob();
+          if (!backdrop.isConnected || card !== currentCardEl) return;
+          if (navigator.userActivation && !navigator.userActivation.isActive) {
+            setStatus('图片已生成，请再点一次「分享图片」。');
+            return;
+          }
+          await navigator.share({ files: [new File([blob], fileName, { type: 'image/png' })] });
+          setStatus('');
+        } catch (err) {
+          if (err.name === 'AbortError') setStatus('');
+          else setStatus(err.message || '无法分享，请复制图片或下载 PNG。', 'error');
+        } finally {
+          shareBtn.disabled = false;
+          isBusy = false;
+        }
+      });
+    }
+
     // Download PNG
     downloadBtn.addEventListener('click', async () => {
       if (isBusy) return;
@@ -1893,11 +2134,8 @@
         const blob = await getOrRenderBlob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const safeTitle = (data.title || 'zhihu-answer')
-          .replace(/[\\/:*?"<>|]/g, '')
-          .slice(0, 32);
         a.href = url;
-        a.download = `${safeTitle}-${data.authorName || 'zhihu'}.png`;
+        a.download = fileName;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1917,7 +2155,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Inject Buttons into Zhihu Action Bars
+  // Share entry points
   // ---------------------------------------------------------------------------
   const CARD_ICON_SVG = `
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1926,6 +2164,64 @@
       <path d="M21 15l-5-5L5 21"></path>
     </svg>
   `;
+
+  function xhsNoteRoot() {
+    // Re-resolve on click: the site reuses the share popup across notes.
+    return Array.from(document.querySelectorAll('#noteContainer, .note-container, .note-detail-mask'))
+      .reverse().find((root) => root.getClientRects().length &&
+        root.querySelector('#detail-desc, #detail-title, .note-content, .media-container'));
+  }
+
+  function xhsButton(inMenu, showLabel) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'zsc-action-btn ' + (inMenu ? 'zsc-xhs-menu' : 'zsc-xhs-action');
+    button.title = '生成分享图 / 复制文本';
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = CARD_ICON_SVG + (showLabel ? '<span>生成分享图</span>' : '');
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const root = xhsNoteRoot();
+      if (root) openShareStudio(extractXhsData(root));
+    });
+    return button;
+  }
+
+  function injectXhsButtons() {
+    const root = xhsNoteRoot();
+    // The share sheet can be mounted in a portal outside the note itself.
+    document.querySelectorAll('.share-popup-container .share-tools, .share-wrapper .share-tools')
+      .forEach((tools) => {
+        const entry = tools.parentElement.querySelector('.zsc-xhs-menu');
+        if (!root) entry?.remove();
+        else if (!entry) tools.before(xhsButton(true, true));
+      });
+    if (!root) return;
+    const bar = root.querySelector('.interactions .buttons, .interact-container .buttons, .buttons.engage-bar-style') ||
+      root.querySelector('.interact-container, .interactions');
+    const host = bar || root.querySelector('.note-content .bottom-container, .note-content') || root;
+    const existing = root.querySelector('.zsc-xhs-action');
+    if (existing?.parentElement === host) return;
+    existing?.remove();
+    const share = host.querySelector(':scope > .share-wrapper, :scope > .share-icon-container');
+    host.insertBefore(xhsButton(false, !bar), share);
+  }
+
+  if (isXhs) {
+    injectXhsButtons();
+    let scheduled = false;
+    new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        injectXhsButtons();
+      });
+    }).observe(document.body, { childList: true, subtree: true });
+    return;
+  }
 
   function findContentRoot(fromEl) {
     return (
