@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.6.0
+// @version      1.6.1
 // @description  将知乎回答、专栏文章和小红书笔记制成分享卡片，支持图片压缩、原文二维码、复制和多格式图片导出。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -290,6 +290,16 @@
       align-items: center;
       gap: 6px;
     }
+    .zsc-copy-shortcut {
+      font: inherit;
+      font-weight: 600;
+      color: #0964cf;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      cursor: pointer;
+    }
+    .zsc-copy-shortcut:hover { text-decoration: underline; }
 
     .zsc-rendered-img-wrap {
       display: flex;
@@ -1033,6 +1043,7 @@
       .zsc-stage-hint {
         color: #94a3b8;
       }
+      .zsc-copy-shortcut { color: #93c5fd; }
       .zsc-sidebar {
         background: #1f1f23;
         border-left-color: #2e2e36;
@@ -1879,7 +1890,7 @@
       </div>
       <div class="zsc-view-tabs">
         <button type="button" class="zsc-view-tab active" data-tab="live">实时排版预览</button>
-        <button type="button" class="zsc-view-tab" data-tab="image">图片预览 · ${copyKey}</button>
+        <button type="button" class="zsc-view-tab" data-tab="image">图片预览</button>
       </div>
       <button type="button" class="zsc-close-btn" title="关闭 (ESC)">&times;</button>
     `;
@@ -2018,6 +2029,8 @@
     shell.appendChild(modalBody);
     backdrop.appendChild(shell);
     document.body.appendChild(backdrop);
+    shell.tabIndex = -1;
+    shell.focus({ preventScroll: true });
 
     const statusEl = sidebar.querySelector('[data-role="status"]');
     const copyBtn = sidebar.querySelector('[data-action="copy"]');
@@ -2051,7 +2064,7 @@
       copyBtn.textContent = direct ? '复制 ' + FORMATS[direct] : '手动复制';
       copyBtn.title = direct === prefs.format
         ? '复制当前格式的图片'
-        : `如需手动复制 ${FORMATS[prefs.format]}，请切到「图片预览」并按 ${copyKey}`;
+        : `实时排版时可按 ${copyKey} 复制 ${FORMATS[prefs.format]}`;
       downloadBtn.title = '下载 ' + FORMATS[prefs.format];
       sidebar.querySelectorAll('[data-width]').forEach((btn) => {
         btn.classList.toggle('active', Number(btn.dataset.width) === prefs.width);
@@ -2072,7 +2085,12 @@
     function showLiveCard() {
       const hint = document.createElement('div');
       hint.className = 'zsc-stage-hint';
-      hint.textContent = `切到「图片预览」查看文件大小，按 ${copyKey} 手动复制 ${FORMATS[prefs.format]}`;
+      const shortcut = document.createElement('button');
+      shortcut.type = 'button';
+      shortcut.className = 'zsc-copy-shortcut';
+      shortcut.textContent = `复制 ${FORMATS[prefs.format]}  ${copyKey}`;
+      shortcut.addEventListener('click', () => copyCard(prefs.format));
+      hint.append(shortcut, '· 图片预览可查看大小或拖出原图');
       stage.replaceChildren(hint, currentCardEl);
     }
 
@@ -2109,7 +2127,12 @@
 
     async function showRenderedImageView() {
       const card = currentCardEl;
-      stage.innerHTML = '<div class="zsc-stage-hint">正在生成图片，请稍候…</div>';
+      // A shortcut may already be capturing the live card. Keep it mounted.
+      const loading = document.createElement('div');
+      loading.className = 'zsc-stage-hint';
+      loading.textContent = '正在生成图片，请稍候…';
+      if (stage.contains(card)) stage.firstElementChild.replaceWith(loading);
+      else stage.replaceChildren(loading);
       try {
         const blob = await getExport();
         if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
@@ -2169,7 +2192,16 @@
       if (e.key === 'Escape') {
         if (isXhs) e.stopPropagation();
         closeModal();
+        return;
       }
+      if (viewTab !== 'live' || !backdrop.isConnected || e.defaultPrevented || e.isComposing ||
+          !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'c') return;
+      // Leave normal text copying and the native image-preview selection alone.
+      if ((!shell.contains(e.target) && e.target !== document.body) || e.target.isContentEditable ||
+          e.target.matches('textarea, input:not([type="checkbox"])') || !window.getSelection()?.isCollapsed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) copyCard(prefs.format);
     }
     window.addEventListener('keydown', onKeyDown, isXhs);
 
@@ -2305,29 +2337,46 @@
       });
     });
 
-    // Keep the copy button explicit about the type sent to the browser.
-    copyBtn.addEventListener('click', async () => {
+    // The sidebar offers a native bitmap even when the shortcut uses rich text.
+    copyBtn.addEventListener('click', () => copyCard(clipboardFormat(prefs.format) || prefs.format));
+
+    async function copyCard(format) {
       if (isBusy) return;
+      const card = currentCardEl;
+      const isCurrent = () => backdrop.isConnected && currentCardEl === card;
       isBusy = true;
       copyBtn.disabled = true;
-      setStatus('正在生成并写入剪贴板…');
+      setStatus(`正在复制 ${FORMATS[format]}…`);
 
       try {
-        const direct = clipboardFormat(prefs.format);
+        const direct = clipboardFormat(format);
         if (!direct) {
-          setStatus('');
+          setStatus(`图片选中后请按 ${copyKey} 复制。`);
           viewTab = 'image';
           syncControlsUI();
           await showRenderedImageView();
           return;
         }
-        // Pass a Promise<Blob> to ClipboardItem so Safari preserves user-gesture activation
-        const blobPromise = getExport(direct);
-        await navigator.clipboard.write([
-          new ClipboardItem({ ['image/' + direct]: blobPromise }),
-        ]);
-        setStatus('已复制 ' + imageSummary(await blobPromise), 'success');
+        // Submit the promise during the keypress, even when encoding takes seconds.
+        // For unsupported MIME types carry the selected image inside HTML, just
+        // like copying an embedded preview, without generating another PNG.
+        const rich = direct !== format;
+        const type = rich ? 'text/html' : 'image/' + format;
+        const file = getExport(format);
+        const payload = file.then(async (blob) => {
+          const value = rich
+            ? new Blob(['<img src="', await previewSource(blob), '">'], { type })
+            : blob;
+          if (!isCurrent()) throw new Error('卡片已更改');
+          return value;
+        });
+        const item = new ClipboardItem({ [type]: payload });
+        await Promise.all([payload, navigator.clipboard.write([item])]);
+        if (isCurrent()) {
+          setStatus(`已复制${rich ? '富文本图片' : ''} ${imageSummary(await file)}`, 'success');
+        }
       } catch {
+        if (!isCurrent()) return;
         setStatus(`直接复制受限，请在图片预览按 ${copyKey} 或右键复制。`, 'error');
         viewTab = 'image';
         syncControlsUI();
@@ -2336,7 +2385,7 @@
         isBusy = false;
         copyBtn.disabled = false;
       }
-    });
+    }
 
     const baseName = [data.title || data.kind, data.authorName]
       .filter(Boolean).map((part) => part.replace(/[\\/:*?"<>|]/g, '').slice(0, 32)).join('-');
