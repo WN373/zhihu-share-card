@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.5.0
+// @version      1.6.0
 // @description  将知乎回答、专栏文章和小红书笔记制成分享卡片，支持图片压缩、原文二维码、复制和多格式图片导出。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -24,8 +24,6 @@
 // @connect      xiaohongshu.com
 // @require      https://cdn.jsdelivr.net/npm/modern-screenshot@4.6.0/dist/index.js
 // @require      https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js
-// @resource     deflateJS https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js
-// @resource     pngJS https://cdn.jsdelivr.net/npm/upng-js@2.1.0/UPNG.js
 // @resource     jpegJS https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/codec/enc/mozjpeg_enc.js
 // @resource     jpegOptions https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/meta.js
 // @resource     jpegWasm https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/codec/enc/mozjpeg_enc.wasm
@@ -42,10 +40,7 @@
   const isXhs = /^(www\.)?xiaohongshu\.com$/.test(location.hostname);
   const STORAGE_KEY = isXhs ? 'zsc_xhs_preferences_v1' : 'zsc_preferences_v1';
   const VALID_THEMES = new Set(['system', 'light', 'warm', 'dark', 'blue']);
-  const FORMATS = {
-    indexed: '索引 PNG', jpeg: 'JPEG',
-    webp: 'WebP', avif: 'AVIF', png: '无损 PNG',
-  };
+  const FORMATS = { jpeg: 'JPEG', webp: 'WebP', avif: 'AVIF', png: 'PNG' };
   const DEFAULT_PREFS = {
     theme: 'system', // system | light | warm | dark | blue
     width: 600, // 480 | 600 | 720
@@ -57,7 +52,7 @@
     showQr: true,
     showFrame: true,
     scale: 2,
-    format: 'png',
+    format: 'jpeg',
   };
 
   const systemDarkMedia =
@@ -307,10 +302,15 @@
     .zsc-rendered-img {
       max-width: 100%;
       height: auto;
+      cursor: copy;
+      user-select: all;
+      -webkit-user-select: all;
       border-radius: 12px;
       box-shadow: 0 12px 36px rgba(15, 23, 42, 0.16);
       display: block;
     }
+    .zsc-rendered-img:focus { outline: 2px solid #1772f6; outline-offset: 3px; }
+    .zsc-rendered-img::selection { background: transparent; }
 
     /* Sidebar Controls */
     .zsc-sidebar {
@@ -326,17 +326,17 @@
     .zsc-sidebar-scroll {
       flex: 1;
       overflow-y: auto;
-      padding: 18px 18px 12px;
+      padding: 14px 16px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 14px;
     }
 
     .zsc-section-label {
       font-size: 12px;
       font-weight: 600;
       color: #6b7280;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
       letter-spacing: 0.02em;
     }
 
@@ -377,8 +377,28 @@
       opacity: 0.45;
       cursor: not-allowed;
     }
-    .zsc-seg-btn.zsc-seg-span-2 {
-      grid-column: 1 / -1;
+    .zsc-themes {
+      grid-template-columns: repeat(5, 1fr);
+    }
+    .zsc-themes .zsc-seg-btn {
+      flex-direction: column;
+      padding: 6px 0;
+      gap: 4px;
+    }
+    .zsc-sizing { gap: 14px; }
+    .zsc-sizing .zsc-seg-group { gap: 3px; }
+    .zsc-sizing .zsc-seg-btn { padding: 6px 0; }
+    .zsc-text-options {
+      font-size: 13px;
+      margin-top: auto;
+    }
+    .zsc-text-options summary {
+      cursor: pointer;
+      padding: 4px 0;
+    }
+    .zsc-text-options .zsc-seg-group {
+      margin-top: 8px;
+      gap: 8px 18px;
     }
 
     .zsc-swatch {
@@ -392,7 +412,7 @@
     .zsc-toggle-list {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
     }
 
     .zsc-toggle-row {
@@ -477,36 +497,43 @@
     }
 
     .zsc-sidebar-footer {
-      padding: 14px 18px 18px;
+      padding: 10px 16px 12px;
       border-top: 1px solid #e5e7eb;
       display: flex;
+      flex-shrink: 0;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       background: #ffffff;
     }
 
-    .zsc-format {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 13px;
+    .zsc-image-actions {
+      display: grid;
+      grid-template-columns: auto 1fr 1.25fr;
+      gap: 6px;
     }
-    .zsc-format select {
-      font: inherit;
+    .zsc-image-actions.with-share {
+      grid-template-columns: auto 1fr 1fr auto;
+    }
+    .zsc-image-actions select {
+      font-size: 13px;
       border: 1px solid #94a3b8;
-      border-radius: 7px;
-      padding: 5px 8px;
+      border-radius: 8px;
+      padding: 4px;
       color: inherit;
       background: inherit;
       cursor: pointer;
       color-scheme: light dark;
     }
-    .zsc-format option { background-color: Canvas; color: CanvasText; }
-    .zsc-export-info { font-size: 12px; line-height: 1.5; text-align: center; }
+    .zsc-image-actions option { background-color: Canvas; color: CanvasText; }
+    .zsc-sidebar-footer button {
+      box-sizing: border-box;
+      height: 34px;
+      padding: 0 6px;
+      white-space: nowrap;
+    }
 
     .zsc-btn-primary {
       width: 100%;
-      height: 38px;
       border: none;
       border-radius: 9px;
       background: #1772f6;
@@ -530,7 +557,6 @@
 
     .zsc-btn-secondary {
       width: 100%;
-      height: 36px;
       border: 1px solid #d1d5db;
       border-radius: 9px;
       background: #ffffff;
@@ -552,8 +578,10 @@
       font-size: 12px;
       color: #6b7280;
       text-align: center;
-      min-height: 16px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
     }
+    .zsc-status-text:empty { display: none; }
     .zsc-status-text.success {
       color: #059669;
     }
@@ -962,7 +990,7 @@
         border-left: none;
         border-top: 1px solid #e5e7eb;
       }
-      .zsc-sidebar-scroll { flex: none; }
+      .zsc-sidebar-scroll { flex: 1 0 110px; }
     }
 
     @media (prefers-color-scheme: dark) {
@@ -1364,10 +1392,11 @@
     const bodyClone = bodyEl ? sanitizeBodyClone(bodyEl) : null;
 
     // 4. Meta (Votes + Time)
-    const voteBtn =
-      rootEl.querySelector('button.VoteButton--up') ||
-      document.querySelector('button.VoteButton--up');
-    const voteRaw = cleanText(voteBtn).replace(/^赞同\s*/, '').trim();
+    const voteSelector = 'button.VoteButton--up, button.VoteButton[aria-label^="赞同"]';
+    const voteBtn = rootEl.querySelector(voteSelector) ||
+      (isArticlePage ? document.querySelector(voteSelector) : null);
+    const voteRaw = (cleanText(voteBtn) || voteBtn?.getAttribute('aria-label') || '')
+      .replace(/[\u200b-\u200d\ufeff]/g, '').replace(/^赞同\s*/, '').trim();
     const votes = voteRaw ? `赞同 ${voteRaw}` : '';
 
     const timeEl =
@@ -1377,7 +1406,10 @@
 
     // 5. Canonical URL
     let url = '';
-    const metaUrl = rootEl.querySelector('meta[itemprop="url"]');
+    // The author's profile URL may precede the answer's own metadata.
+    const metaUrl = rootEl.querySelector(isArticlePage
+      ? 'meta[itemprop="url"][content*="/p/"]'
+      : 'meta[itemprop="url"][content*="/answer/"]');
     if (metaUrl && metaUrl.getAttribute('content')) {
       url = metaUrl.getAttribute('content');
     } else {
@@ -1700,27 +1732,41 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Render DOM -> PNG Blob
+  // Render DOM -> image file
   // ---------------------------------------------------------------------------
-  async function renderElementToBlob(cardEl, scale = 2) {
-    if (!window.modernScreenshot || typeof window.modernScreenshot.domToBlob !== 'function') {
+  async function renderElementToBlob(cardEl, scale, format) {
+    if (!window.modernScreenshot || typeof window.modernScreenshot.domToCanvas !== 'function') {
       throw new Error('渲染引擎 modern-screenshot 未加载，请检查网络或刷新页面。');
     }
     await inlineAllImages(cardEl);
     // Allow layout & decoded images to settle
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-    const blob = await window.modernScreenshot.domToBlob(cardEl, {
+    // Encode directly from the canvas. Decoding an intermediate PNG can fail
+    // for very tall answers even when the canvas itself renders successfully.
+    const canvas = await window.modernScreenshot.domToCanvas(cardEl, {
       scale,
-      type: 'image/png',
-      fetch: {
-        requestInit: { mode: 'cors' },
-      },
+      backgroundColor: format === 'png' ? null : '#fff',
+      fetch: { requestInit: { mode: 'cors' } },
     });
-    if (!blob) {
-      throw new Error('图片生成失败，请尝试切换内容或缩小宽度。');
+    try {
+      if (format === 'jpeg' || format === 'avif') {
+        const ctx = canvas.getContext('2d');
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        try {
+          return await encodeInWorker(pixels, format);
+        } catch {
+          // Try native encoding if the manager or browser blocks the worker.
+        }
+      }
+      const type = 'image/' + format;
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.85));
+      if (!blob) throw new Error('图片生成失败，请尝试降低导出倍率。');
+      if (blob.type !== type) throw new Error('当前浏览器无法导出该格式，请改用 JPEG 或 PNG。');
+      return blob;
+    } finally {
+      canvas.width = canvas.height = 0;
     }
-    return blob;
   }
 
   function imageSummary(blob) {
@@ -1729,19 +1775,35 @@
     return blob.type.slice(6).toUpperCase() + ' · ' + size.toFixed(1) + ' ' + unit;
   }
 
+  function clipboardFormat(format) {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return null;
+    return ClipboardItem.supports?.('image/' + format) ? format : 'png';
+  }
+
+  // Embed the export so copied HTML can carry the image outside this site.
+  function previewSource(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function selectPreviewImage(img) {
+    img.focus({ preventScroll: true });
+    const range = document.createRange();
+    range.selectNode(img);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   // Use the manager's pinned resources in a short-lived worker. No card data
   // leaves the browser, and closing the worker releases its WASM heap.
   async function encodeInWorker(pixels, format) {
     if (typeof GM_getResourceText !== 'function') throw new Error('缺少编码资源，请更新油猴脚本。');
-    const indexed = format === 'indexed';
-    const code = indexed ? [
-      'self.window = self;',
-      GM_getResourceText('deflateJS'), GM_getResourceText('pngJS'),
-      `self.onmessage = ({data: {data, width, height}}) => {
-        const buffer = self.UPNG.encode([data.buffer], width, height, 256);
-        self.postMessage(buffer, [buffer]);
-      };`
-    ] : [
+    const code = [
       GM_getResourceText(format + 'JS'), GM_getResourceText(format + 'Options'),
       `self.onmessage = async ({data: {data, width, height, wasm, quality}}) => {
         try {
@@ -1752,65 +1814,29 @@
         } catch { self.postMessage(null); }
       };`
     ];
-    let wasm;
-    if (!indexed) {
-      const response = await fetch(GM_getResourceURL(format + 'Wasm'));
-      if (!response.ok) throw new Error('无法读取编码资源');
-      wasm = await response.arrayBuffer();
-    }
+    const response = await fetch(GM_getResourceURL(format + 'Wasm'));
+    if (!response.ok) throw new Error('无法读取编码资源');
+    const wasm = await response.arrayBuffer();
     const url = URL.createObjectURL(new Blob([code.join('\n')], { type: 'text/javascript' }));
     let worker, timer;
     try {
       return await new Promise((resolve, reject) => {
         const fail = () => reject(new Error('编码失败，请换用其他格式。'));
-        worker = new Worker(url, { type: indexed ? 'classic' : 'module' });
+        worker = new Worker(url, { type: 'module' });
         worker.onerror = fail;
         worker.onmessage = ({ data }) => {
           if (!data?.byteLength) return fail();
-          resolve(new Blob([data], { type: indexed ? 'image/png' : 'image/' + format }));
+          resolve(new Blob([data], { type: 'image/' + format }));
         };
         timer = setTimeout(fail, 60000);
         const { data, width, height } = pixels;
         worker.postMessage({ data, width, height, wasm, quality: format === 'avif' ? 62 : 85 },
-          wasm ? [data.buffer, wasm] : [data.buffer]);
+          [data.buffer, wasm]);
       });
     } finally {
       clearTimeout(timer);
       worker?.terminate();
       URL.revokeObjectURL(url);
-    }
-  }
-
-  async function encodeFile(png, format) {
-    if (format === 'png') return png;
-    const image = new Image();
-    const url = URL.createObjectURL(png);
-    const canvas = document.createElement('canvas');
-    try {
-      image.src = url;
-      await image.decode();
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(image, 0, 0);
-      if (format !== 'webp') {
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        try {
-          return await encodeInWorker(pixels, format);
-        } catch (err) {
-          if (format === 'indexed') throw err;
-          // JPEG and some newer formats may be available natively.
-        }
-      }
-      const type = 'image/' + format;
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.85));
-      if (blob?.type !== type) throw new Error('当前浏览器无法导出该格式，请改用 JPEG 或 PNG。');
-      return blob;
-    } finally {
-      URL.revokeObjectURL(url);
-      canvas.width = canvas.height = 0;
     }
   }
 
@@ -1832,9 +1858,7 @@
     let mode = data.excerpt ? 'excerpt' : 'full';
     let viewTab = 'live'; // live | image
     let currentCardEl = null;
-    let cachedBlob = null;
-    let exportTask = null;
-    let cachedObjectUrl = '';
+    const exportsByFormat = new Map();
     let isBusy = false;
 
     const backdrop = document.createElement('div');
@@ -1845,6 +1869,7 @@
     shell.addEventListener('click', (e) => e.stopPropagation());
 
     const studioTitle = isXhs ? '小红书分享卡片' : '知乎分享卡片';
+    const copyKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘C' : 'Ctrl+C';
     // Header
     const header = document.createElement('div');
     header.className = 'zsc-modal-header';
@@ -1854,7 +1879,7 @@
       </div>
       <div class="zsc-view-tabs">
         <button type="button" class="zsc-view-tab active" data-tab="live">实时排版预览</button>
-        <button type="button" class="zsc-view-tab" data-tab="image">图片预览（可右键/拖拽）</button>
+        <button type="button" class="zsc-view-tab" data-tab="image">图片预览 · ${copyKey}</button>
       </div>
       <button type="button" class="zsc-close-btn" title="关闭 (ESC)">&times;</button>
     `;
@@ -1897,24 +1922,11 @@
             </label>` : ''}
         </div>
 
-        <div role="group" aria-label="自定义复制">
-          <label class="zsc-toggle-row">
-            <strong>自定义复制</strong>
-            <span>全选 <input type="checkbox" data-select-all></span>
-          </label>
-          <div class="zsc-seg-group" style="margin-top:10px;gap:10px 18px">
-            ${Object.entries(textFields).map(([key, label]) => `
-              <label class="zsc-toggle-row">
-                ${label}<input type="checkbox" data-field="${key}">
-              </label>`).join('')}
-          </div>
-        </div>
-
         <div>
           <div class="zsc-section-label">卡片主题</div>
-          <div class="zsc-seg-group">
-            <button type="button" class="zsc-seg-btn zsc-seg-span-2" data-theme="system" title="根据系统深色/浅色模式自动切换纸白与暗夜">
-              <span class="zsc-swatch" style="background:linear-gradient(135deg, #ffffff 50%, #161b22 50%)"></span>跟随系统
+          <div class="zsc-seg-group zsc-themes">
+            <button type="button" class="zsc-seg-btn" data-theme="system" title="跟随系统深浅色模式">
+              <span class="zsc-swatch" style="background:linear-gradient(135deg, #ffffff 50%, #161b22 50%)"></span>系统
             </button>
             <button type="button" class="zsc-seg-btn" data-theme="light">
               <span class="zsc-swatch" style="background:#ffffff"></span>纸白
@@ -1931,19 +1943,18 @@
           </div>
         </div>
 
-        <div>
-          <div class="zsc-section-label">卡片宽度</div>
-          <div class="zsc-seg-group cols-3">
-            <button type="button" class="zsc-seg-btn" data-width="480">窄 480</button>
-            <button type="button" class="zsc-seg-btn" data-width="600">中 600</button>
-            <button type="button" class="zsc-seg-btn" data-width="720">宽 720</button>
+        <div class="zsc-seg-group zsc-sizing">
+          <div>
+            <div class="zsc-section-label">卡片宽度</div>
+            <div class="zsc-seg-group cols-3">
+              ${[480, 600, 720].map((width) => `<button type="button" class="zsc-seg-btn" data-width="${width}">${width}</button>`).join('')}
+            </div>
           </div>
-        </div>
-
-        <div>
-          <div class="zsc-section-label">导出倍率</div>
-          <div class="zsc-seg-group cols-3">
-            ${[1, 1.5, 2].map((scale) => `<button type="button" class="zsc-seg-btn" data-scale="${scale}">${scale}×</button>`).join('')}
+          <div>
+            <div class="zsc-section-label">导出倍率</div>
+            <div class="zsc-seg-group cols-3">
+              ${[1, 1.5, 2].map((scale) => `<button type="button" class="zsc-seg-btn" data-scale="${scale}">${scale}×</button>`).join('')}
+            </div>
           </div>
         </div>
         <div>
@@ -1971,32 +1982,33 @@
             </label>
           </div>
         </div>
+        <details class="zsc-text-options">
+          <summary>自定义复制 · <span data-role="field-count"></span></summary>
+          <div class="zsc-seg-group">
+            <label class="zsc-toggle-row">
+              全选<input type="checkbox" data-select-all>
+            </label>
+            ${Object.entries(textFields).map(([key, label]) => `
+              <label class="zsc-toggle-row">
+                ${label}<input type="checkbox" data-field="${key}">
+              </label>`).join('')}
+          </div>
+        </details>
       </div>
 
       <div class="zsc-sidebar-footer">
-        <div role="group" aria-label="只复制文本">
-          <div class="zsc-section-label">只复制文本</div>
-          <div class="zsc-seg-group" style="grid-template-columns:1fr">
-            <button type="button" class="zsc-btn-secondary" data-text="body">
-              直接复制${titleLabel} + 全文
-            </button>
-            <button type="button" class="zsc-btn-secondary" data-text="custom">按勾选复制</button>
-          </div>
+        <div class="zsc-seg-group" role="group" aria-label="只复制文本">
+          <button type="button" class="zsc-btn-secondary" data-text="body">复制${titleLabel} + 全文</button>
+          <button type="button" class="zsc-btn-secondary" data-text="custom">按勾选复制</button>
         </div>
-        <label class="zsc-format">
-          下载与分享
-          <select data-role="format">
+        <div class="zsc-image-actions" role="group" aria-label="导出图片">
+          <select data-role="format" aria-label="图片格式" title="预览、下载与分享格式">
             ${Object.entries(FORMATS).map(([key, name]) => `<option value="${key}">${name}</option>`).join('')}
           </select>
-        </label>
-        <div class="zsc-export-info" data-role="file-info" aria-live="polite"></div>
-        <button type="button" class="zsc-btn-primary" data-action="copy">
-          复制图片（PNG）
-        </button>
-        <button type="button" class="zsc-btn-secondary" data-action="download">
-          下载图片
-        </button>
-        <div class="zsc-status-text" data-role="status"></div>
+          <button type="button" class="zsc-btn-secondary" data-action="download">下载</button>
+          <button type="button" class="zsc-btn-primary" data-action="copy"></button>
+        </div>
+        <div class="zsc-status-text" data-role="status" role="status"></div>
       </div>
     `;
 
@@ -2012,7 +2024,6 @@
     const downloadBtn = sidebar.querySelector('[data-action="download"]');
 
     const formatSelect = sidebar.querySelector('[data-role="format"]');
-    const fileInfo = sidebar.querySelector('[data-role="file-info"]');
     formatSelect.value = prefs.format;
     formatSelect.addEventListener('change', () => {
       prefs.format = formatSelect.value;
@@ -2026,17 +2037,6 @@
       statusEl.className = `zsc-status-text ${type}`;
     }
 
-    function invalidateBlob() {
-      cachedBlob = null;
-      exportTask = null;
-      fileInfo.textContent = prefs.format === 'indexed' ? '最多 256 色 · 渐变和照片可能出现色带' :
-        '图片预览可查看实际大小';
-      if (cachedObjectUrl) {
-        URL.revokeObjectURL(cachedObjectUrl);
-        cachedObjectUrl = '';
-      }
-    }
-
     function syncControlsUI() {
       sidebar.querySelectorAll('[data-mode]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -2047,7 +2047,12 @@
       sidebar.querySelectorAll('[data-scale]').forEach((btn) => {
         btn.classList.toggle('active', Number(btn.dataset.scale) === prefs.scale);
       });
-      downloadBtn.textContent = '下载 ' + FORMATS[prefs.format];
+      const direct = clipboardFormat(prefs.format);
+      copyBtn.textContent = direct ? '复制 ' + FORMATS[direct] : '手动复制';
+      copyBtn.title = direct === prefs.format
+        ? '复制当前格式的图片'
+        : `如需手动复制 ${FORMATS[prefs.format]}，请切到「图片预览」并按 ${copyKey}`;
+      downloadBtn.title = '下载 ' + FORMATS[prefs.format];
       sidebar.querySelectorAll('[data-width]').forEach((btn) => {
         btn.classList.toggle('active', Number(btn.dataset.width) === prefs.width);
       });
@@ -2064,15 +2069,17 @@
       });
     }
 
-    function renderLiveCard() {
-      invalidateBlob();
-      currentCardEl = createCardElement(data, prefs, mode);
-      stage.innerHTML = '';
+    function showLiveCard() {
       const hint = document.createElement('div');
       hint.className = 'zsc-stage-hint';
-      hint.textContent = '实时排版预览 · 调整右侧选项后点击复制或切换「图片预览」右键保存';
-      stage.appendChild(hint);
-      stage.appendChild(currentCardEl);
+      hint.textContent = `切到「图片预览」查看文件大小，按 ${copyKey} 手动复制 ${FORMATS[prefs.format]}`;
+      stage.replaceChildren(hint, currentCardEl);
+    }
+
+    function renderLiveCard() {
+      exportsByFormat.clear();
+      currentCardEl = createCardElement(data, prefs, mode);
+      showLiveCard();
       // Pre-inline images in background so clicking Copy is near-instant
       const card = currentCardEl;
       inlineAllImages(card).catch((err) => {
@@ -2080,42 +2087,24 @@
       });
     }
 
-    async function getOrRenderBlob() {
-      if (cachedBlob) return cachedBlob;
-      if (!currentCardEl) {
-        currentCardEl = createCardElement(data, prefs, mode);
-      }
+    function getExport(format = prefs.format) {
+      if (exportsByFormat.has(format)) return exportsByFormat.get(format);
+      const card = currentCardEl;
       // Ensure card is mounted in DOM while capturing
       let tempWrap = null;
-      if (!currentCardEl.isConnected) {
+      if (!card.isConnected) {
         tempWrap = document.createElement('div');
         tempWrap.style.cssText =
           'position:fixed;left:-99999px;top:0;pointer-events:none;opacity:0;';
-        tempWrap.appendChild(currentCardEl);
+        tempWrap.appendChild(card);
         document.body.appendChild(tempWrap);
       }
-      try {
-        const card = currentCardEl;
-        const blob = await renderElementToBlob(card, prefs.scale || 2);
-        if (card === currentCardEl) cachedBlob = blob;
-        return blob;
-      } finally {
-        if (tempWrap) tempWrap.remove();
-      }
-    }
-
-    function getExport() {
-      if (exportTask) return exportTask;
-      const card = currentCardEl;
-      const format = prefs.format;
-      exportTask = getOrRenderBlob().then((png) => encodeFile(png, format)).then((blob) => {
-        if (card === currentCardEl) fileInfo.textContent = imageSummary(blob);
-        return blob;
-      }).catch((error) => {
-        if (card === currentCardEl) exportTask = null;
+      const task = renderElementToBlob(card, prefs.scale, format).catch((error) => {
+        if (card === currentCardEl) exportsByFormat.delete(format);
         throw error;
-      });
-      return exportTask;
+      }).finally(() => tempWrap?.remove());
+      exportsByFormat.set(format, task);
+      return task;
     }
 
     async function showRenderedImageView() {
@@ -2124,25 +2113,34 @@
       try {
         const blob = await getExport();
         if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
-        if (!cachedObjectUrl) {
-          cachedObjectUrl = URL.createObjectURL(blob);
-        }
-        stage.innerHTML = '';
         const wrap = document.createElement('div');
         wrap.className = 'zsc-rendered-img-wrap';
 
         const hint = document.createElement('div');
         hint.className = 'zsc-stage-hint';
-        hint.textContent = imageSummary(blob) + ' · ' + prefs.scale + '× · 可拖拽或右键保存';
+        hint.textContent = `${imageSummary(blob)} · ${prefs.scale}× · 按 ${copyKey} 复制，点图片可重新选中。粘贴可能转码，保留原格式请下载。`;
 
         const img = document.createElement('img');
         img.className = 'zsc-rendered-img';
-        img.src = cachedObjectUrl;
         img.alt = data.title || studioTitle;
+        img.tabIndex = 0;
+        img.draggable = true;
+        img.addEventListener('click', () => selectPreviewImage(img));
+        img.addEventListener('dragstart', (e) => {
+          e.dataTransfer?.items?.add(new File([blob], fileName(blob), { type: blob.type }));
+        });
 
-        wrap.appendChild(hint);
-        wrap.appendChild(img);
-        stage.appendChild(wrap);
+        // Very tall PNGs can load and display even when decode() rejects.
+        const src = await previewSource(blob);
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error('浏览器无法预览这张图片，请尝试下载或降低倍率。'));
+          img.src = src;
+        });
+        if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
+        wrap.append(hint, img);
+        stage.replaceChildren(wrap);
+        selectPreviewImage(img);
       } catch (err) {
         if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
         setStatus(err.message || '渲染失败', 'error');
@@ -2158,7 +2156,7 @@
         renderLiveCard();
       } else {
         currentCardEl = createCardElement(data, prefs, mode);
-        invalidateBlob();
+        exportsByFormat.clear();
         showRenderedImageView();
       }
     }
@@ -2198,7 +2196,7 @@
           systemDarkMedia.removeListener(onSystemThemeChange);
         }
       }
-      invalidateBlob();
+      exportsByFormat.clear();
       backdrop.remove();
     }
 
@@ -2206,16 +2204,11 @@
       tab.addEventListener('click', () => {
         const nextTab = tab.dataset.tab;
         if (nextTab === viewTab) return;
+        setStatus('');
         viewTab = nextTab;
         syncControlsUI();
         if (viewTab === 'live') {
-          stage.innerHTML = '';
-          const hint = document.createElement('div');
-          hint.className = 'zsc-stage-hint';
-          hint.textContent = '实时排版预览 · 调整右侧选项后点击复制或切换「图片预览」右键保存';
-          stage.appendChild(hint);
-          if (!currentCardEl) currentCardEl = createCardElement(data, prefs, mode);
-          stage.appendChild(currentCardEl);
+          showLiveCard();
         } else {
           showRenderedImageView();
         }
@@ -2263,6 +2256,7 @@
     const selectAll = sidebar.querySelector('[data-select-all]');
     function syncTextSelection() {
       const count = fields.filter((field) => field.checked).length;
+      sidebar.querySelector('[data-role="field-count"]').textContent = `已选 ${count} 项`;
       selectAll.checked = count === fields.length;
       selectAll.indeterminate = count > 0 && count < fields.length;
     }
@@ -2272,6 +2266,10 @@
       savePrefs(prefs);
       setStatus('');
     }
+    const textOptions = sidebar.querySelector('.zsc-text-options');
+    textOptions.addEventListener('toggle', () => {
+      if (textOptions.open) textOptions.scrollIntoView({ block: 'nearest' });
+    });
     fields.forEach((field) => {
       field.checked = prefs.textFields.includes(field.dataset.field);
       field.addEventListener('change', saveTextSelection);
@@ -2298,7 +2296,7 @@
             return;
           }
           await copyPlainText(text);
-          setStatus(`已复制纯文本 · ${btn.textContent.trim()}`, 'success');
+          setStatus('已复制纯文本', 'success');
         } catch {
           setStatus('复制失败，请检查剪贴板权限。', 'error');
         } finally {
@@ -2307,7 +2305,7 @@
       });
     });
 
-    // Copy PNG to clipboard (Safari & Chrome compatible)
+    // Keep the copy button explicit about the type sent to the browser.
     copyBtn.addEventListener('click', async () => {
       if (isBusy) return;
       isBusy = true;
@@ -2315,21 +2313,22 @@
       setStatus('正在生成并写入剪贴板…');
 
       try {
-        if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
-          throw new Error('当前浏览器不支持直接写入图片剪贴板，请切换「图片预览」右键复制。');
+        const direct = clipboardFormat(prefs.format);
+        if (!direct) {
+          setStatus('');
+          viewTab = 'image';
+          syncControlsUI();
+          await showRenderedImageView();
+          return;
         }
         // Pass a Promise<Blob> to ClipboardItem so Safari preserves user-gesture activation
-        const blobPromise = prefs.format === 'indexed' ? getExport() : getOrRenderBlob();
+        const blobPromise = getExport(direct);
         await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': blobPromise }),
+          new ClipboardItem({ ['image/' + direct]: blobPromise }),
         ]);
         setStatus('已复制 ' + imageSummary(await blobPromise), 'success');
-      } catch (err) {
-        // Fallback: switch to image preview so user can right-click copy
-        setStatus(
-          `${err?.message || '剪贴板写入受限'} — 已切换到图片预览，可右键拷贝`,
-          'error'
-        );
+      } catch {
+        setStatus(`直接复制受限，请在图片预览按 ${copyKey} 或右键复制。`, 'error');
         viewTab = 'image';
         syncControlsUI();
         await showRenderedImageView();
@@ -2351,11 +2350,9 @@
       shareBtn.type = 'button';
       shareBtn.className = 'zsc-btn-secondary';
       shareBtn.dataset.action = 'share';
-      shareBtn.textContent = '分享图片';
-      const row = document.createElement('div');
-      row.className = 'zsc-seg-group';
-      downloadBtn.before(row);
-      row.append(shareBtn, downloadBtn);
+      shareBtn.textContent = '分享';
+      downloadBtn.parentElement.classList.add('with-share');
+      downloadBtn.after(shareBtn);
       shareBtn.addEventListener('click', async () => {
         if (isBusy) return;
         isBusy = true;
@@ -2366,7 +2363,7 @@
           const blob = await getExport();
           if (!backdrop.isConnected || card !== currentCardEl) return;
           if (navigator.userActivation && !navigator.userActivation.isActive) {
-            setStatus('图片已生成，请再点一次「分享图片」。');
+            setStatus('图片已生成，请再点一次「分享」。');
             return;
           }
           const files = [new File([blob], fileName(blob), { type: blob.type })];
