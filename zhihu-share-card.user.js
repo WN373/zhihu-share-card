@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.4.1
-// @description  将知乎回答、专栏文章和小红书笔记制成带图分享卡片，支持划词摘录、原文二维码、纯文本复制、图片分享与高清 PNG 下载。
+// @version      1.5.0
+// @description  将知乎回答、专栏文章和小红书笔记制成分享卡片，支持图片压缩、原文二维码、复制和多格式图片导出。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
 // @supportURL   https://github.com/WN373/zhihu-share-card/issues
@@ -15,6 +15,8 @@
 // @grant        GM_getValue
 // @grant        GM_addStyle
 // @grant        GM_registerMenuCommand
+// @grant        GM_getResourceText
+// @grant        GM_getResourceURL
 // @grant        GM_setClipboard
 // @connect      zhimg.com
 // @connect      zhihu.com
@@ -22,6 +24,14 @@
 // @connect      xiaohongshu.com
 // @require      https://cdn.jsdelivr.net/npm/modern-screenshot@4.6.0/dist/index.js
 // @require      https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js
+// @resource     deflateJS https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js
+// @resource     pngJS https://cdn.jsdelivr.net/npm/upng-js@2.1.0/UPNG.js
+// @resource     jpegJS https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/codec/enc/mozjpeg_enc.js
+// @resource     jpegOptions https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/meta.js
+// @resource     jpegWasm https://cdn.jsdelivr.net/npm/@jsquash/jpeg@1.6.0/codec/enc/mozjpeg_enc.wasm
+// @resource     avifJS https://cdn.jsdelivr.net/npm/@jsquash/avif@2.1.1/codec/enc/avif_enc.js
+// @resource     avifOptions https://cdn.jsdelivr.net/npm/@jsquash/avif@2.1.1/meta.js
+// @resource     avifWasm https://cdn.jsdelivr.net/npm/@jsquash/avif@2.1.1/codec/enc/avif_enc.wasm
 // @run-at       document-idle
 // @license      MIT
 // ==/UserScript==
@@ -32,6 +42,10 @@
   const isXhs = /^(www\.)?xiaohongshu\.com$/.test(location.hostname);
   const STORAGE_KEY = isXhs ? 'zsc_xhs_preferences_v1' : 'zsc_preferences_v1';
   const VALID_THEMES = new Set(['system', 'light', 'warm', 'dark', 'blue']);
+  const FORMATS = {
+    indexed: '索引 PNG', jpeg: 'JPEG',
+    webp: 'WebP', avif: 'AVIF', png: '无损 PNG',
+  };
   const DEFAULT_PREFS = {
     theme: 'system', // system | light | warm | dark | blue
     width: 600, // 480 | 600 | 720
@@ -43,6 +57,7 @@
     showQr: true,
     showFrame: true,
     scale: 2,
+    format: 'png',
   };
 
   const systemDarkMedia =
@@ -74,6 +89,8 @@
       if (!VALID_THEMES.has(merged.theme)) {
         merged.theme = DEFAULT_PREFS.theme;
       }
+      if (!Object.hasOwn(FORMATS, merged.format)) merged.format = DEFAULT_PREFS.format;
+      if (![1, 1.5, 2].includes(merged.scale)) merged.scale = DEFAULT_PREFS.scale;
       return merged;
     } catch {
       return { ...DEFAULT_PREFS };
@@ -467,6 +484,25 @@
       gap: 8px;
       background: #ffffff;
     }
+
+    .zsc-format {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .zsc-format select {
+      font: inherit;
+      border: 1px solid #94a3b8;
+      border-radius: 7px;
+      padding: 5px 8px;
+      color: inherit;
+      background: inherit;
+      cursor: pointer;
+      color-scheme: light dark;
+    }
+    .zsc-format option { background-color: Canvas; color: CanvasText; }
+    .zsc-export-info { font-size: 12px; line-height: 1.5; text-align: center; }
 
     .zsc-btn-primary {
       width: 100%;
@@ -1687,6 +1723,97 @@
     return blob;
   }
 
+  function imageSummary(blob) {
+    const unit = blob.size < 1048576 ? 'KiB' : 'MiB';
+    const size = blob.size / (unit === 'KiB' ? 1024 : 1048576);
+    return blob.type.slice(6).toUpperCase() + ' · ' + size.toFixed(1) + ' ' + unit;
+  }
+
+  // Use the manager's pinned resources in a short-lived worker. No card data
+  // leaves the browser, and closing the worker releases its WASM heap.
+  async function encodeInWorker(pixels, format) {
+    if (typeof GM_getResourceText !== 'function') throw new Error('缺少编码资源，请更新油猴脚本。');
+    const indexed = format === 'indexed';
+    const code = indexed ? [
+      'self.window = self;',
+      GM_getResourceText('deflateJS'), GM_getResourceText('pngJS'),
+      `self.onmessage = ({data: {data, width, height}}) => {
+        const buffer = self.UPNG.encode([data.buffer], width, height, 256);
+        self.postMessage(buffer, [buffer]);
+      };`
+    ] : [
+      GM_getResourceText(format + 'JS'), GM_getResourceText(format + 'Options'),
+      `self.onmessage = async ({data: {data, width, height, wasm, quality}}) => {
+        try {
+          const encoder = await Module({wasmBinary: wasm, locateFile: () => ''});
+          const bytes = encoder.encode(new Uint8Array(data.buffer), width, height,
+            {...defaultOptions, quality});
+          self.postMessage(bytes);
+        } catch { self.postMessage(null); }
+      };`
+    ];
+    let wasm;
+    if (!indexed) {
+      const response = await fetch(GM_getResourceURL(format + 'Wasm'));
+      if (!response.ok) throw new Error('无法读取编码资源');
+      wasm = await response.arrayBuffer();
+    }
+    const url = URL.createObjectURL(new Blob([code.join('\n')], { type: 'text/javascript' }));
+    let worker, timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        const fail = () => reject(new Error('编码失败，请换用其他格式。'));
+        worker = new Worker(url, { type: indexed ? 'classic' : 'module' });
+        worker.onerror = fail;
+        worker.onmessage = ({ data }) => {
+          if (!data?.byteLength) return fail();
+          resolve(new Blob([data], { type: indexed ? 'image/png' : 'image/' + format }));
+        };
+        timer = setTimeout(fail, 60000);
+        const { data, width, height } = pixels;
+        worker.postMessage({ data, width, height, wasm, quality: format === 'avif' ? 62 : 85 },
+          wasm ? [data.buffer, wasm] : [data.buffer]);
+      });
+    } finally {
+      clearTimeout(timer);
+      worker?.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function encodeFile(png, format) {
+    if (format === 'png') return png;
+    const image = new Image();
+    const url = URL.createObjectURL(png);
+    const canvas = document.createElement('canvas');
+    try {
+      image.src = url;
+      await image.decode();
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0);
+      if (format !== 'webp') {
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        try {
+          return await encodeInWorker(pixels, format);
+        } catch (err) {
+          if (format === 'indexed') throw err;
+          // JPEG and some newer formats may be available natively.
+        }
+      }
+      const type = 'image/' + format;
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.85));
+      if (blob?.type !== type) throw new Error('当前浏览器无法导出该格式，请改用 JPEG 或 PNG。');
+      return blob;
+    } finally {
+      URL.revokeObjectURL(url);
+      canvas.width = canvas.height = 0;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Studio Modal UI
   // ---------------------------------------------------------------------------
@@ -1706,6 +1833,7 @@
     let viewTab = 'live'; // live | image
     let currentCardEl = null;
     let cachedBlob = null;
+    let exportTask = null;
     let cachedObjectUrl = '';
     let isBusy = false;
 
@@ -1813,6 +1941,12 @@
         </div>
 
         <div>
+          <div class="zsc-section-label">导出倍率</div>
+          <div class="zsc-seg-group cols-3">
+            ${[1, 1.5, 2].map((scale) => `<button type="button" class="zsc-seg-btn" data-scale="${scale}">${scale}×</button>`).join('')}
+          </div>
+        </div>
+        <div>
           <div class="zsc-section-label">显示开关</div>
           <div class="zsc-toggle-list">
             <label class="zsc-toggle-row">
@@ -1849,11 +1983,18 @@
             <button type="button" class="zsc-btn-secondary" data-text="custom">按勾选复制</button>
           </div>
         </div>
+        <label class="zsc-format">
+          下载与分享
+          <select data-role="format">
+            ${Object.entries(FORMATS).map(([key, name]) => `<option value="${key}">${name}</option>`).join('')}
+          </select>
+        </label>
+        <div class="zsc-export-info" data-role="file-info" aria-live="polite"></div>
         <button type="button" class="zsc-btn-primary" data-action="copy">
-          一键复制图片到剪贴板
+          复制图片（PNG）
         </button>
         <button type="button" class="zsc-btn-secondary" data-action="download">
-          下载高清 PNG
+          下载图片
         </button>
         <div class="zsc-status-text" data-role="status"></div>
       </div>
@@ -1870,6 +2011,16 @@
     const copyBtn = sidebar.querySelector('[data-action="copy"]');
     const downloadBtn = sidebar.querySelector('[data-action="download"]');
 
+    const formatSelect = sidebar.querySelector('[data-role="format"]');
+    const fileInfo = sidebar.querySelector('[data-role="file-info"]');
+    formatSelect.value = prefs.format;
+    formatSelect.addEventListener('change', () => {
+      prefs.format = formatSelect.value;
+      savePrefs(prefs);
+      setStatus('');
+      refreshView();
+    });
+
     function setStatus(text, type = '') {
       statusEl.textContent = text;
       statusEl.className = `zsc-status-text ${type}`;
@@ -1877,6 +2028,9 @@
 
     function invalidateBlob() {
       cachedBlob = null;
+      exportTask = null;
+      fileInfo.textContent = prefs.format === 'indexed' ? '最多 256 色 · 渐变和照片可能出现色带' :
+        '图片预览可查看实际大小';
       if (cachedObjectUrl) {
         URL.revokeObjectURL(cachedObjectUrl);
         cachedObjectUrl = '';
@@ -1890,6 +2044,10 @@
       sidebar.querySelectorAll('[data-theme]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.theme === prefs.theme);
       });
+      sidebar.querySelectorAll('[data-scale]').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.scale) === prefs.scale);
+      });
+      downloadBtn.textContent = '下载 ' + FORMATS[prefs.format];
       sidebar.querySelectorAll('[data-width]').forEach((btn) => {
         btn.classList.toggle('active', Number(btn.dataset.width) === prefs.width);
       });
@@ -1946,11 +2104,25 @@
       }
     }
 
+    function getExport() {
+      if (exportTask) return exportTask;
+      const card = currentCardEl;
+      const format = prefs.format;
+      exportTask = getOrRenderBlob().then((png) => encodeFile(png, format)).then((blob) => {
+        if (card === currentCardEl) fileInfo.textContent = imageSummary(blob);
+        return blob;
+      }).catch((error) => {
+        if (card === currentCardEl) exportTask = null;
+        throw error;
+      });
+      return exportTask;
+    }
+
     async function showRenderedImageView() {
       const card = currentCardEl;
-      stage.innerHTML = '<div class="zsc-stage-hint">正在渲染高清 PNG，请稍候…</div>';
+      stage.innerHTML = '<div class="zsc-stage-hint">正在生成图片，请稍候…</div>';
       try {
-        const blob = await getOrRenderBlob();
+        const blob = await getExport();
         if (card !== currentCardEl || viewTab !== 'image' || !backdrop.isConnected) return;
         if (!cachedObjectUrl) {
           cachedObjectUrl = URL.createObjectURL(blob);
@@ -1961,7 +2133,7 @@
 
         const hint = document.createElement('div');
         hint.className = 'zsc-stage-hint';
-        hint.textContent = '已生成 2x 高清图 · 可直接右键「拷贝图像 / 存储图像」，或拖入微信/备忘录';
+        hint.textContent = imageSummary(blob) + ' · ' + prefs.scale + '× · 可拖拽或右键保存';
 
         const img = document.createElement('img');
         img.className = 'zsc-rendered-img';
@@ -2068,9 +2240,10 @@
       });
     });
 
-    sidebar.querySelectorAll('[data-width]').forEach((btn) => {
+    sidebar.querySelectorAll('[data-width], [data-scale]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        prefs.width = Number(btn.dataset.width);
+        if (btn.dataset.width) prefs.width = Number(btn.dataset.width);
+        else prefs.scale = Number(btn.dataset.scale);
         savePrefs(prefs);
         setStatus('');
         refreshView();
@@ -2146,11 +2319,11 @@
           throw new Error('当前浏览器不支持直接写入图片剪贴板，请切换「图片预览」右键复制。');
         }
         // Pass a Promise<Blob> to ClipboardItem so Safari preserves user-gesture activation
-        const blobPromise = getOrRenderBlob();
+        const blobPromise = prefs.format === 'indexed' ? getExport() : getOrRenderBlob();
         await navigator.clipboard.write([
           new ClipboardItem({ 'image/png': blobPromise }),
         ]);
-        setStatus('已复制高清图片到剪贴板，可直接粘贴到微信/文档！', 'success');
+        setStatus('已复制 ' + imageSummary(await blobPromise), 'success');
       } catch (err) {
         // Fallback: switch to image preview so user can right-click copy
         setStatus(
@@ -2166,12 +2339,13 @@
       }
     });
 
-    const fileName = [data.title || data.kind, data.authorName]
-      .filter(Boolean).map((part) => part.replace(/[\\/:*?"<>|]/g, '').slice(0, 32)).join('-') + '.png';
+    const baseName = [data.title || data.kind, data.authorName]
+      .filter(Boolean).map((part) => part.replace(/[\\/:*?"<>|]/g, '').slice(0, 32)).join('-');
+    const fileName = (blob) => baseName + '.' + (blob.type === 'image/jpeg' ? 'jpg' : blob.type.slice(6));
 
     // Only offer the system share sheet when the browser can share image files.
     if (isXhs && navigator.share && navigator.canShare?.({
-      files: [new File([''], fileName, { type: 'image/png' })],
+      files: [new File([''], baseName + '.png', { type: 'image/png' })],
     })) {
       const shareBtn = document.createElement('button');
       shareBtn.type = 'button';
@@ -2189,13 +2363,18 @@
         setStatus('正在准备分享图片…');
         try {
           const card = currentCardEl;
-          const blob = await getOrRenderBlob();
+          const blob = await getExport();
           if (!backdrop.isConnected || card !== currentCardEl) return;
           if (navigator.userActivation && !navigator.userActivation.isActive) {
             setStatus('图片已生成，请再点一次「分享图片」。');
             return;
           }
-          await navigator.share({ files: [new File([blob], fileName, { type: 'image/png' })] });
+          const files = [new File([blob], fileName(blob), { type: blob.type })];
+          if (!navigator.canShare({ files })) {
+            setStatus('系统不支持分享此格式，请下载后发送。', 'error');
+            return;
+          }
+          await navigator.share({ files });
           setStatus('');
         } catch (err) {
           if (err.name === 'AbortError') setStatus('');
@@ -2207,24 +2386,26 @@
       });
     }
 
-    // Download PNG
+    // Download the exact file shown in the rendered preview.
     downloadBtn.addEventListener('click', async () => {
       if (isBusy) return;
       isBusy = true;
       downloadBtn.disabled = true;
-      setStatus('正在导出高清 PNG…');
+      setStatus('正在导出图片…');
 
       try {
-        const blob = await getOrRenderBlob();
+        const card = currentCardEl;
+        const blob = await getExport();
+        if (card !== currentCardEl || !backdrop.isConnected) return;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = fileName;
+        a.download = fileName(blob);
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
-        setStatus('PNG 已开始下载', 'success');
+        setStatus('已开始下载 ' + imageSummary(blob), 'success');
       } catch (err) {
         setStatus(err?.message || '导出失败', 'error');
       } finally {
