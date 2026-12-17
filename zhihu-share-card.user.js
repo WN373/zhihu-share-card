@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.4.0
+// @version      1.4.1
 // @description  将知乎回答、专栏文章和小红书笔记制成带图分享卡片，支持划词摘录、原文二维码、纯文本复制、图片分享与高清 PNG 下载。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -393,6 +393,70 @@
       height: 16px;
       accent-color: #1772f6;
       cursor: pointer;
+    }
+
+    .zsc-switch {
+      position: relative;
+      flex: 0 0 54px;
+      height: 26px;
+    }
+    .zsc-switch input[role="switch"] {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+    }
+    .zsc-switch-track {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-sizing: border-box;
+      height: 100%;
+      padding: 0 8px 0 3px;
+      border: 1px solid #94a3b8;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      pointer-events: none;
+    }
+    .zsc-switch-track::before {
+      content: '';
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .zsc-switch-track::after { content: '关'; }
+    .zsc-switch input:checked + .zsc-switch-track {
+      flex-direction: row-reverse;
+      padding: 0 3px 0 8px;
+      border-color: transparent;
+      background: #0964cf;
+      color: #fff;
+    }
+    .zsc-switch input:checked + .zsc-switch-track::after { content: '开'; }
+    .zsc-switch input:focus-visible + .zsc-switch-track {
+      outline: 2px solid #398bf6;
+      outline-offset: 2px;
+    }
+    .zsc-toggle-row:has(input:disabled), .zsc-switch input:disabled { cursor: not-allowed; }
+    .zsc-switch input:disabled + .zsc-switch-track {
+      justify-content: center;
+      padding: 0;
+      background: transparent;
+      color: #64748b;
+      border: 1px dashed currentColor;
+    }
+    .zsc-switch input:disabled + .zsc-switch-track::before { display: none; }
+    .zsc-switch input:disabled + .zsc-switch-track::after { content: '不可用'; }
+    @media (forced-colors: active) {
+      .zsc-switch-track::before { background: ButtonText; }
+      .zsc-switch input + .zsc-switch-track { border-color: ButtonText; }
     }
 
     .zsc-sidebar-footer {
@@ -931,6 +995,19 @@
       }
       .zsc-toggle-row {
         color: #e4e4e7;
+      }
+      .zsc-switch-track {
+        background: #323641;
+        border-color: #788293;
+        color: #e2e8f0;
+      }
+      .zsc-switch input:checked + .zsc-switch-track {
+        background: #78baff;
+        color: #10233e;
+      }
+      .zsc-switch input:disabled + .zsc-switch-track {
+        background: transparent;
+        color: #a1a1aa;
       }
       .zsc-sidebar-footer {
         border-top-color: #2e2e36;
@@ -1613,6 +1690,13 @@
   // ---------------------------------------------------------------------------
   // Studio Modal UI
   // ---------------------------------------------------------------------------
+  function preferenceSwitch(key) {
+    return `<span class="zsc-switch">
+      <input type="checkbox" role="switch" data-pref="${key}">
+      <span class="zsc-switch-track" aria-hidden="true"></span>
+    </span>`;
+  }
+
   function openShareStudio(data) {
     // Remove existing modal if any
     document.querySelector('.zsc-modal-backdrop')?.remove();
@@ -1676,12 +1760,12 @@
           </div>
           <label class="zsc-toggle-row" style="margin-top:12px">
             <span>${isXhs ? '包含笔记配图（' + data.photos.length + '）' : '包含正文图片'}</span>
-            <input type="checkbox" data-pref="showBodyImages">
+            ${preferenceSwitch('showBodyImages')}
           </label>
           ${data.photos?.length > 1 ? `
             <label class="zsc-toggle-row" style="margin-top:10px">
               <span>只用当前图（第 ${data.current + 1} 张）</span>
-              <input type="checkbox" data-pref="currentPhotoOnly">
+              ${preferenceSwitch('currentPhotoOnly')}
             </label>` : ''}
         </div>
 
@@ -1733,23 +1817,23 @@
           <div class="zsc-toggle-list">
             <label class="zsc-toggle-row">
               <span>${isXhs ? '显示笔记标题' : '显示问题/文章标题'}</span>
-              <input type="checkbox" data-pref="showTitle">
+              ${preferenceSwitch('showTitle')}
             </label>
             <label class="zsc-toggle-row">
               <span>${isXhs ? '显示作者与头像' : '显示作者头像与简介'}</span>
-              <input type="checkbox" data-pref="showAuthor">
+              ${preferenceSwitch('showAuthor')}
             </label>
             <label class="zsc-toggle-row">
               <span>显示${textFields.votes}与时间</span>
-              <input type="checkbox" data-pref="showMeta">
+              ${preferenceSwitch('showMeta')}
             </label>
             <label class="zsc-toggle-row">
               <span>显示底部原文二维码</span>
-              <input type="checkbox" data-pref="showQr">
+              ${preferenceSwitch('showQr')}
             </label>
             <label class="zsc-toggle-row">
               <span>保留外框渐变留白</span>
-              <input type="checkbox" data-pref="showFrame">
+              ${preferenceSwitch('showFrame')}
             </label>
           </div>
         </div>
