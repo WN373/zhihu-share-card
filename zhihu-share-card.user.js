@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.6.1
+// @version      1.6.2
 // @description  将知乎回答、专栏文章和小红书笔记制成分享卡片，支持图片压缩、原文二维码、复制和多格式图片导出。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -51,8 +51,8 @@
     showMeta: true,
     showQr: true,
     showFrame: true,
-    scale: 2,
-    format: 'jpeg',
+    scale: isXhs ? 2 : 1.5,
+    format: 'png',
   };
 
   const systemDarkMedia =
@@ -2614,7 +2614,7 @@
       activeShare = null;
       if (!bar.isConnected) return;
       fallbackBars.add(bar);
-      injectButtons();
+      injectButtons([bar]);
     }, 1000);
   }
 
@@ -2634,15 +2634,18 @@
     });
   }
 
-  function injectButtons() {
-    const actionBars = document.querySelectorAll('.ContentItem-actions');
+  const barSelector = '.ContentItem-actions';
+  const bodySelector = '.RichContent-inner, .Post-RichTextContainer, .RichText';
+
+  function injectButtons(actionBars = document.querySelectorAll(barSelector)) {
     actionBars.forEach((bar) => {
-      const rightAnchor = findRightAnchor(bar);
+      if (!bar.isConnected) return;
       const existingBtn = bar.querySelector('.zsc-action-btn');
       if (useShareMenu && !fallbackBars.has(bar) && findShareButton(bar)) {
         existingBtn?.remove();
         return;
       }
+      const rightAnchor = findRightAnchor(bar);
       if (existingBtn) {
         // Keep the collapse ("收起") button at its default bottom-right position
         if (
@@ -2656,13 +2659,7 @@
 
       const root = findContentRoot(bar);
       // Only attach to answers or articles that actually contain rich content
-      if (
-        !root.querySelector('.RichContent-inner') &&
-        !root.querySelector('.Post-RichTextContainer') &&
-        !root.querySelector('.RichText')
-      ) {
-        return;
-      }
+      if (!root.querySelector(bodySelector)) return;
 
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2696,13 +2693,46 @@
   // ---------------------------------------------------------------------------
   injectButtons();
 
+  // Only startup and explicit placement changes need a page-wide scan.
+  const pendingBars = new Set();
+  const relevantSelector = `${barSelector}, ${bodySelector}`;
   let observerTimer = null;
-  const observer = new MutationObserver(() => {
+
+  function collectBars(el) {
+    if (el.matches(barSelector)) {
+      pendingBars.add(el);
+      return;
+    }
+    // The answer body can arrive after its action bar when expanding a card.
+    const root = findContentRoot(el);
+    if (root !== document.body) {
+      root.querySelectorAll(barSelector).forEach((bar) => pendingBars.add(bar));
+    }
+  }
+
+  const observer = new MutationObserver((records) => {
     if (activeShare) attachShareEntry();
-    if (observerTimer) return;
+    for (const { target, addedNodes } of records) {
+      if (!target.isConnected) continue;
+      const bar = target.closest(barSelector);
+      if (bar) {
+        // Ignore our own insertion, but restore buttons removed by a re-render.
+        if (addedNodes.length !== 1 || !addedNodes[0].classList?.contains('zsc-action-btn')) {
+          pendingBars.add(bar);
+        }
+        continue;
+      }
+      for (const node of addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE || !node.isConnected) continue;
+        if (node.matches(relevantSelector)) collectBars(node);
+        node.querySelectorAll(relevantSelector).forEach(collectBars);
+      }
+    }
+    if (!pendingBars.size || observerTimer !== null) return;
     observerTimer = setTimeout(() => {
       observerTimer = null;
-      injectButtons();
+      injectButtons(pendingBars);
+      pendingBars.clear();
     }, 350);
   });
 
