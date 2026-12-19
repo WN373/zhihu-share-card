@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知乎回答分享卡片生成器 (Zhihu Share Card)
 // @namespace    https://github.com/WN373/zhihu-share-card
-// @version      1.6.2
+// @version      1.6.3
 // @description  将知乎回答、专栏文章和小红书笔记制成分享卡片，支持图片压缩、原文二维码、复制和多格式图片导出。
 // @author       WN373
 // @homepageURL  https://github.com/WN373/zhihu-share-card
@@ -1376,6 +1376,11 @@
         ? pageTitleEl.getAttribute('content') || cleanText(pageTitleEl)
         : document.title.replace(/\s*-\s*知乎\s*$/, '');
     }
+    // Zhihu may prepend unread counts to the page title.
+    title = title.replace(
+      /^\s*[(（]\s*\d+\+?\s*(?:封私信|条消息)(?:\s*[/／]\s*\d+\+?\s*(?:封私信|条消息))?\s*[)）]\s*/,
+      ''
+    );
 
     // 2. Author
     const authorEl =
